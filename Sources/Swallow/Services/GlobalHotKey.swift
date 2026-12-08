@@ -5,8 +5,13 @@ final class GlobalHotKey {
     private var hotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
     private var handler: (@MainActor () -> Void)?
+    private let id: UInt32
 
-    private static let signature: OSType = 0x4D4E5348 // 'MNSH'
+    static let signature: OSType = 0x4D4E5348 // 'MNSH'
+
+    init(id: UInt32 = 1) {
+        self.id = id
+    }
 
     func setHandler(_ handler: @escaping @MainActor () -> Void) {
         self.handler = handler
@@ -23,9 +28,26 @@ final class GlobalHotKey {
         let userData = Unmanaged.passUnretained(self).toOpaque()
         let status = InstallEventHandler(
             GetApplicationEventTarget(),
-            { _, _, data in
-                guard let data else { return noErr }
+            { _, event, data in
+                guard let data, let event else { return OSStatus(eventNotHandledErr) }
                 let instance = Unmanaged<GlobalHotKey>.fromOpaque(data).takeUnretainedValue()
+
+                var hotKeyID = EventHotKeyID()
+                let parameterStatus = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard parameterStatus == noErr,
+                      hotKeyID.signature == GlobalHotKey.signature,
+                      hotKeyID.id == instance.id else {
+                    return OSStatus(eventNotHandledErr)
+                }
+
                 DispatchQueue.main.async {
                     let handler = instance.handler
                     Task { @MainActor in handler?() }
@@ -40,7 +62,7 @@ final class GlobalHotKey {
         guard status == noErr else { return false }
 
         var ref: EventHotKeyRef?
-        let hotKeyID = EventHotKeyID(signature: Self.signature, id: 1)
+        let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
         let registerStatus = RegisterEventHotKey(
             keyCode,
             modifiers,

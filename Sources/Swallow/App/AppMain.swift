@@ -29,6 +29,14 @@ enum SwallowMain {
             SelfTest.runScrollTest()
             exit(0)
         }
+        if arguments.contains("--recordingtest") {
+            SelfTest.runRecordingUITest()
+            exit(0)
+        }
+        if arguments.contains("--recordtest") {
+            SelfTest.runRecordingTest()
+            exit(0)
+        }
 
         let app = NSApplication.shared
         let delegate = AppDelegate()

@@ -6,7 +6,9 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let hotKey = GlobalHotKey()
+    private let recordingHotKey = GlobalHotKey(id: 2)
     private let overlay = CaptureOverlayController()
+    private let recording = ScreenRecordingController()
     private let onboarding = OnboardingWindowController()
     private let exporter = ShotExporter()
     private let permission = ScreenPermissionService()
@@ -15,7 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotKeyMenu: NSMenu!
     private var permissionItem: NSMenuItem!
     private var launchItem: NSMenuItem!
+    private var recordingItem: NSMenuItem!
     private var presetIndex = 0
+    private var recordingHotKeyAvailable = false
 
     private struct HotKeyPreset {
         let title: String
@@ -47,6 +51,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         overlay.onPermissionRequired = { [weak self] in self?.showOnboarding() }
+        recording.onPermissionRequired = { [weak self] in self?.showOnboarding() }
+        recording.onRecordingStateChanged = { [weak self] _ in self?.updateRecordingState() }
+        recording.onError = { [weak self] title, message in
+            self?.showAlert(title: title, message: message)
+        }
 
         let saved = UserDefaults.standard.integer(forKey: "hotkeyPreset")
         presetIndex = (0..<presets.count).contains(saved) ? saved : 0
@@ -63,6 +72,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotKey.unregister()
+        recordingHotKey.unregister()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard recording.isRecording else { return .terminateNow }
+        showAlert(
+            title: "正在录制屏幕",
+            message: "请先停止录制，再退出 Swallow。录制文件需要完成写入后才能安全打开。"
+        )
+        return .terminateCancel
     }
 
     // MARK: - Menu
@@ -80,8 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 fallback?.isTemplate = true
                 button.image = fallback
             }
-            button.setAccessibilityLabel("Swallow 截图")
-            button.toolTip = "Swallow 截图 (\(presets[presetIndex].title))"
+            button.setAccessibilityLabel("Swallow 截图与录屏")
+            button.toolTip = "Swallow 截图与录屏 (\(presets[presetIndex].title))"
         }
 
         let menu = NSMenu()
@@ -91,11 +110,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         captureItem.target = self
         menu.addItem(captureItem)
 
+        recordingItem = NSMenuItem(title: "录制屏幕", action: #selector(recordingAction), keyEquivalent: "")
+        recordingItem.target = self
+        menu.addItem(recordingItem)
+
+        menu.addItem(.separator())
+
         let folderItem = NSMenuItem(title: "打开截图文件夹", action: #selector(openFolderAction), keyEquivalent: "")
         folderItem.target = self
         menu.addItem(folderItem)
 
-        permissionItem = NSMenuItem(title: "屏幕录制权限…", action: #selector(permissionAction), keyEquivalent: "")
+        let recordingFolderItem = NSMenuItem(title: "打开录制文件夹", action: #selector(openRecordingFolderAction), keyEquivalent: "")
+        recordingFolderItem.target = self
+        menu.addItem(recordingFolderItem)
+
+        permissionItem = NSMenuItem(title: "屏幕与系统音频权限…", action: #selector(permissionAction), keyEquivalent: "")
         permissionItem.target = self
         menu.addItem(permissionItem)
 
@@ -128,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        permissionItem.title = permission.isGranted ? "屏幕录制权限：已授权" : "屏幕录制权限：未授权"
+        permissionItem.title = permission.isGranted ? "屏幕与系统音频权限：已授权" : "屏幕与系统音频权限：未授权"
         launchItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         for (index, item) in hotKeyMenu.items.enumerated() {
             item.state = index == presetIndex ? .on : .off
@@ -136,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let captureItem = statusMenu.items.first {
             captureItem.title = "截图 (\(presets[presetIndex].title))"
         }
+        updateRecordingState()
     }
 
     // MARK: - Hotkey
@@ -154,16 +184,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+
+        recordingHotKey.setHandler { [weak self] in
+            self?.recording.toggle()
+        }
+        if recording.isSupported {
+            recordingHotKeyAvailable = recordingHotKey.register(
+                keyCode: UInt32(kVK_ANSI_R),
+                modifiers: UInt32(cmdKey | optionKey)
+            )
+        } else {
+            recordingHotKeyAvailable = false
+        }
+        updateStatusToolTip()
+        if recordingItem != nil {
+            updateRecordingState()
+        }
     }
 
     @discardableResult
     private func registerHotKey() -> Bool {
         let preset = presets[presetIndex]
         let registered = hotKey.register(keyCode: preset.keyCode, modifiers: preset.carbonModifiers)
-        statusItem?.button?.toolTip = registered
-            ? "Swallow 截图 (\(preset.title))"
-            : "Swallow 截图（快捷键注册失败）"
+        updateStatusToolTip(registered: registered)
         return registered
+    }
+
+    private func updateStatusToolTip(registered: Bool? = nil) {
+        guard let button = statusItem?.button else { return }
+        if recording.isRecording {
+            button.toolTip = "Swallow 正在录制屏幕（⌥⌘R 停止）"
+            return
+        }
+        let registered = registered ?? true
+        button.toolTip = registered
+            ? "Swallow 截图 & 录屏 (\(presets[presetIndex].title))"
+            : "Swallow 截图 & 录屏（截图快捷键注册失败）"
+    }
+
+    private func updateRecordingState() {
+        guard recordingItem != nil else { return }
+        let suffix = recordingHotKeyAvailable ? " (⌥⌘R)" : ""
+        if recording.isRecording {
+            recordingItem.title = "停止录制\(suffix)"
+            recordingItem.isEnabled = true
+        } else if recording.isSupported {
+            recordingItem.title = "录制屏幕\(suffix)"
+            recordingItem.isEnabled = true
+        } else {
+            recordingItem.title = "录制屏幕（需要 macOS 15+）"
+            recordingItem.isEnabled = false
+        }
+        updateStatusToolTip()
     }
 
     @objc private func selectPreset(_ sender: NSMenuItem) {
@@ -184,12 +256,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         capture()
     }
 
+    @objc private func recordingAction() {
+        recording.toggle()
+    }
+
     private func capture() {
         overlay.beginCapture()
     }
 
     @objc private func openFolderAction() {
         exporter.openFolder()
+    }
+
+    @objc private func openRecordingFolderAction() {
+        recording.openFolder()
     }
 
     @objc private func permissionAction() {

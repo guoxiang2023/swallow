@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Carbon.HIToolbox
 
 enum SelfTest {
@@ -156,6 +157,138 @@ enum SelfTest {
     }
 
     @MainActor
+    static func runRecordingUITest() {
+        _ = NSApplication.shared
+        guard let base = makeBaseImage(width: 1000, height: 700),
+              let screen = NSScreen.main ?? NSScreen.screens.first else {
+            print("recordingtest: unable to create UI fixture")
+            return
+        }
+
+        let audio = RecordingAudioOptions(systemAudio: true, microphone: true)
+        let content = RecordingSelectionContentView(
+            frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
+            baseImage: base,
+            screen: screen,
+            audio: audio,
+            coordinator: nil
+        )
+        content.selectionView.prepareForTest(
+            selection: CGRect(x: 120, y: 100, width: 760, height: 500)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = content
+        snapshot(view: content, window: window, path: "/tmp/swallow-selftest-recording.png")
+
+        let defaultContent = RecordingSelectionContentView(
+            frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
+            baseImage: base,
+            screen: screen,
+            audio: .default,
+            coordinator: nil
+        )
+        defaultContent.selectionView.prepareForTest(
+            selection: CGRect(x: 160, y: 120, width: 680, height: 440)
+        )
+        let defaultWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        defaultWindow.contentView = defaultContent
+        snapshot(
+            view: defaultContent,
+            window: defaultWindow,
+            path: "/tmp/swallow-selftest-recording-default.png"
+        )
+
+        let recordingHUD = RecordingHUDView(frame: .zero)
+        recordingHUD.setRecording(startedAt: Date().addingTimeInterval(-12), audio: audio)
+        recordingHUD.updateElapsed(12)
+        let recordingSize = recordingHUD.preferredSize
+        recordingHUD.frame = NSRect(origin: .zero, size: recordingSize)
+        snapshot(view: recordingHUD, path: "/tmp/swallow-selftest-recording-hud.png")
+
+        let completedHUD = RecordingHUDView(frame: .zero)
+        completedHUD.setCompleted(duration: 32)
+        completedHUD.setCompletedURL(URL(fileURLWithPath: "/tmp/swallow-recording.mp4"))
+        let completedSize = completedHUD.preferredSize
+        completedHUD.frame = NSRect(origin: .zero, size: completedSize)
+        snapshot(view: completedHUD, path: "/tmp/swallow-selftest-recording-hud-completed.png")
+    }
+
+    /// Live ScreenCaptureKit exercise. Requires Screen & System Audio Recording.
+    @MainActor
+    static func runRecordingTest() {
+        _ = NSApplication.shared
+        print("recordtest: screenRecording=\(ScreenPermissionService().isGranted)")
+        guard ScreenPermissionService().isGranted else { return }
+
+        guard #available(macOS 15.0, *) else {
+            print("recordtest: requires macOS 15")
+            return
+        }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first,
+              let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else {
+            print("recordtest: no display")
+            return
+        }
+
+        let pointSize = screen.frame.size
+        let width = min(640, pointSize.width - 40)
+        let height = min(360, pointSize.height - 40)
+        let rect = CGRect(
+            x: (pointSize.width - width) / 2,
+            y: (pointSize.height - height) / 2,
+            width: width,
+            height: height
+        )
+        let url = URL(fileURLWithPath: "/tmp/swallow-recordtest.mp4")
+        try? FileManager.default.removeItem(at: url)
+
+        let recorder = ScreenRecordingService()
+        var finished = false
+
+        Task { @MainActor in
+            defer { finished = true }
+            do {
+                let request = RecordingRequest(
+                    displayID: displayID,
+                    sourceRect: rect,
+                    outputURL: url,
+                    audio: RecordingAudioOptions(systemAudio: true, microphone: false)
+                )
+                try await recorder.start(request)
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                let result = try await recorder.stop()
+                let asset = AVURLAsset(url: result.url)
+                let duration = try await asset.load(.duration)
+                let videoTracks = try await asset.loadTracks(withMediaType: .video)
+                let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+                let attributes = try? FileManager.default.attributesOfItem(atPath: result.url.path)
+                let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+                print("recordtest: url=\(result.url.path) seconds=\(String(format: "%.1f", CMTimeGetSeconds(duration))) bytes=\(size) videoTracks=\(videoTracks.count) audioTracks=\(audioTracks.count)")
+            } catch {
+                print("recordtest: failed: \(error.localizedDescription)")
+            }
+        }
+
+        let deadline = Date().addingTimeInterval(40)
+        while !finished && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        if !finished {
+            print("recordtest: timed out")
+        }
+    }
+
+    @MainActor
     private static func snapshot(view: NSView, window: NSWindow, path: String) {
         view.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
@@ -256,6 +389,103 @@ enum SelfTest {
             let ok = hotKey.register(keyCode: combination.1, modifiers: combination.2)
             print("hotkey \(combination.0)=\(ok)")
             hotKey.unregister()
+        }
+
+        let recordingHotKey = GlobalHotKey(id: 2)
+        let recordingOK = recordingHotKey.register(
+            keyCode: UInt32(kVK_ANSI_R),
+            modifiers: UInt32(cmdKey | optionKey)
+        )
+        print("hotkey ⌥⌘R=\(recordingOK)")
+        recordingHotKey.unregister()
+
+        let screenshotTogether = GlobalHotKey(id: 1)
+        let recordingTogether = GlobalHotKey(id: 2)
+        let togetherScreenshot = screenshotTogether.register(
+            keyCode: UInt32(kVK_ANSI_A),
+            modifiers: UInt32(cmdKey | optionKey)
+        )
+        let togetherRecording = recordingTogether.register(
+            keyCode: UInt32(kVK_ANSI_R),
+            modifiers: UInt32(cmdKey | optionKey)
+        )
+        print("hotkey simultaneous ⌥⌘A=\(togetherScreenshot) ⌥⌘R=\(togetherRecording)")
+        screenshotTogether.unregister()
+        recordingTogether.unregister()
+
+        testHotKeyDispatch()
+    }
+
+    @MainActor
+    private static func testHotKeyDispatch() {
+        final class Counter {
+            var screenshot = 0
+            var recording = 0
+        }
+        let counter = Counter()
+        let screenshotKey = GlobalHotKey(id: 1)
+        let recordingKey = GlobalHotKey(id: 2)
+        screenshotKey.setHandler { counter.screenshot += 1 }
+        recordingKey.setHandler { counter.recording += 1 }
+
+        let screenshotOK = screenshotKey.register(
+            keyCode: UInt32(kVK_ANSI_A),
+            modifiers: UInt32(cmdKey | optionKey)
+        )
+        let recordingOK = recordingKey.register(
+            keyCode: UInt32(kVK_ANSI_R),
+            modifiers: UInt32(cmdKey | optionKey)
+        )
+        guard screenshotOK, recordingOK else {
+            print("hotkey dispatch: registration failed")
+            screenshotKey.unregister()
+            recordingKey.unregister()
+            return
+        }
+
+        postSyntheticHotKey(id: 1)
+        postSyntheticHotKey(id: 2)
+        let deadline = Date().addingTimeInterval(0.5)
+        while Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        print("hotkey dispatch screenshot=\(counter.screenshot) recording=\(counter.recording)")
+
+        screenshotKey.unregister()
+        recordingKey.unregister()
+    }
+
+    private static func postSyntheticHotKey(id: UInt32) {
+        var event: EventRef?
+        let createStatus = CreateEvent(
+            nil,
+            OSType(kEventClassKeyboard),
+            UInt32(kEventHotKeyPressed),
+            GetCurrentEventTime(),
+            EventAttributes(kEventAttributeNone),
+            &event
+        )
+        guard createStatus == noErr, let event else {
+            print("hotkey dispatch: create event failed (\(createStatus))")
+            return
+        }
+        defer { ReleaseEvent(event) }
+
+        var hotKeyID = EventHotKeyID(signature: GlobalHotKey.signature, id: id)
+        let setStatus = SetEventParameter(
+            event,
+            EventParamName(kEventParamDirectObject),
+            EventParamType(typeEventHotKeyID),
+            MemoryLayout<EventHotKeyID>.size,
+            &hotKeyID
+        )
+        guard setStatus == noErr else {
+            print("hotkey dispatch: set parameter failed (\(setStatus))")
+            return
+        }
+        let sendStatus = SendEventToEventTarget(event, GetApplicationEventTarget())
+        if sendStatus != noErr {
+            print("hotkey dispatch: send failed (\(sendStatus))")
         }
     }
 

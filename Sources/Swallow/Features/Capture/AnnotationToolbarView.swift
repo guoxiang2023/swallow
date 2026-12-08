@@ -124,7 +124,7 @@ final class AnnotationToolbarView: NSView {
     }
 
     private func addSeparator() {
-        let separator = SeparatorView(frame: .zero)
+        let separator = ToolbarSeparatorView(frame: .zero)
         addSubview(separator)
         items.append(Item(view: separator, width: 1, height: 18))
     }
@@ -133,12 +133,5 @@ final class AnnotationToolbarView: NSView {
         let spacer = NSView(frame: .zero)
         addSubview(spacer)
         items.append(Item(view: spacer, width: 4, height: 1))
-    }
-}
-
-private final class SeparatorView: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.16).setFill()
-        NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
     }
 }
