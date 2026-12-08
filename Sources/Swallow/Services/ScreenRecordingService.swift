@@ -167,8 +167,10 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         }
 
         var finishFailure: Error?
+        var finishSucceeded = false
         do {
             try await waiter.wait(timeout: 120)
+            finishSucceeded = true
         } catch {
             finishFailure = error
         }
@@ -176,14 +178,14 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         let pending = pendingOutputFailure
         cleanup()
 
-        if let result = makeResult(url: url, duration: duration) {
+        if finishSucceeded, pending == nil, let result = makeResult(url: url, duration: duration) {
             return result
-        }
-        if let stopFailure {
-            throw RecordingError.stopFailed(stopFailure.localizedDescription)
         }
         if let failure = finishFailure ?? pending {
             throw RecordingError.stopFailed(failure.localizedDescription)
+        }
+        if let stopFailure {
+            throw RecordingError.stopFailed(stopFailure.localizedDescription)
         }
         throw RecordingError.outputMissing
     }
@@ -231,8 +233,16 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
             if stopStream, let stream {
                 try? await stream.stopCapture()
             }
-            _ = try? await waiter.wait(timeout: 20)
-            let result = self.makeResult(url: url, duration: duration)
+            var finishSucceeded = false
+            do {
+                try await waiter.wait(timeout: 20)
+                finishSucceeded = true
+            } catch {
+                finishSucceeded = false
+            }
+            let result = finishSucceeded && self.pendingOutputFailure == nil
+                ? self.makeResult(url: url, duration: duration)
+                : nil
             self.cleanup()
             self.onUnexpectedStop?(result, error)
         }
