@@ -1,0 +1,189 @@
+import AppKit
+
+@MainActor
+final class OverlayController: OverlayCoordinating {
+
+    private var windows: [OverlayWindow] = []
+    private var activeWindow: OverlayWindow?
+    private var isCapturing = false
+    private var previousApp: NSRunningApplication?
+    private var scrollSession: ScrollCaptureSession?
+
+    var isActive: Bool {
+        !windows.isEmpty
+    }
+
+    func beginCapture() {
+        guard !isActive, !isCapturing else { return }
+        guard ScreenPermission.isGranted else {
+            ScreenPermission.request()
+            AppDelegate.shared?.showOnboarding()
+            return
+        }
+
+        let screens = NSScreen.screens
+        let displayIDs = screens.compactMap { Self.displayID(of: $0) }
+        isCapturing = true
+
+        Task { @MainActor in
+            defer { self.isCapturing = false }
+            do {
+                let images = try await ScreenCapture.capture(displayIDs: displayIDs)
+                self.present(images: images, screens: screens)
+            } catch {
+                self.showCaptureError(error)
+            }
+        }
+    }
+
+    func overlayDidBeginSelection(_ view: OverlayView) {
+        guard let window = window(for: view) else { return }
+        guard activeWindow == nil else { return }
+        activeWindow = window
+        for other in windows where other !== window {
+            other.overlayView?.setInactive()
+            other.ignoresMouseEvents = true
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(view)
+    }
+
+    func overlayDidRequestFinish(_ view: OverlayView) {
+        finish()
+    }
+
+    func overlay(_ view: OverlayView, pin shot: Shot, at globalRect: CGRect) {
+        PinPanels.show(shot: shot, near: globalRect, screen: view.screen)
+    }
+
+    func overlayDidRequestScrollCapture(_ view: OverlayView) {
+        guard let selection = view.selectionRect,
+              let initialFrame = view.initialCrop,
+              let displayID = Self.displayID(of: view.screen),
+              window(for: view) != nil else {
+            showMessage("无法开始长截图", detail: "请重新选择截图区域后再试。")
+            return
+        }
+
+        // Keep the windows alive but off screen: ScreenCaptureKit must see the
+        // live page, while the session owns the HUD and completion.
+        for window in windows {
+            window.orderOut(nil)
+        }
+
+        let session = ScrollCaptureSession(
+            selection: selection,
+            screen: view.screen,
+            displayID: displayID,
+            initialFrame: initialFrame,
+            previousApp: previousApp
+        ) { [weak self] outcome in
+            self?.finishScrollCapture(outcome)
+        }
+        scrollSession = session
+        session.start()
+    }
+
+    private func finishScrollCapture(_ outcome: ScrollCaptureSession.Outcome) {
+        scrollSession = nil
+        let closing = windows
+        windows.removeAll()
+        activeWindow = nil
+        for window in closing {
+            window.orderOut(nil)
+            window.close()
+        }
+
+        switch outcome {
+        case .finished(let shot):
+            previousApp = nil
+            LongShotPreviewWindow.show(shot: shot)
+        case .cancelled:
+            previousApp?.activate()
+            previousApp = nil
+        case .failed(let error):
+            NSApp.activate()
+            showMessage("长截图未完成", detail: error.localizedDescription)
+            previousApp?.activate()
+            previousApp = nil
+        }
+    }
+
+    private func showMessage(_ message: String, detail: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
+    private func window(for view: OverlayView) -> OverlayWindow? {
+        windows.first { $0.overlayView === view }
+    }
+
+    private func present(images: [CGDirectDisplayID: CGImage], screens: [NSScreen]) {
+        guard !screens.isEmpty else { return }
+        previousApp = NSWorkspace.shared.frontmostApplication
+
+        for screen in screens {
+            guard let id = Self.displayID(of: screen), let image = images[id] else { continue }
+            let window = OverlayWindow(screen: screen)
+            let container = OverlayContentView(
+                frame: CGRect(origin: .zero, size: screen.frame.size),
+                baseImage: image,
+                screen: screen
+            )
+            container.canvas.coordinator = self
+            window.contentView = container
+            window.canvasView = container.canvas
+            windows.append(window)
+        }
+
+        guard let first = windows.first else {
+            showCaptureError(CaptureError.noDisplays)
+            return
+        }
+
+        // Show the already-rendered screenshot first; activation and key-window
+        // changes then happen behind the opaque overlay instead of on screen.
+        for window in windows {
+            window.orderFrontRegardless()
+        }
+        NSApp.activate(ignoringOtherApps: true)
+
+        let mouse = NSEvent.mouseLocation
+        let target = windows.first { $0.frame.contains(mouse) } ?? first
+        target.makeKeyAndOrderFront(nil)
+        if let canvas = target.canvasView {
+            target.makeFirstResponder(canvas)
+        }
+    }
+
+    private func finish() {
+        activeWindow = nil
+        let closing = windows
+        windows.removeAll()
+        for window in closing {
+            window.orderOut(nil)
+            window.close()
+        }
+        previousApp?.activate()
+        previousApp = nil
+    }
+
+    private func showCaptureError(_ error: Error) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "截图失败"
+        alert.informativeText = error.localizedDescription
+        alert.addButton(withTitle: "好")
+        NSApp.activate()
+        alert.runModal()
+    }
+
+    private static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+}

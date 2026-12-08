@@ -1,0 +1,587 @@
+import AppKit
+import Carbon.HIToolbox
+
+enum SelfTest {
+    enum Mode {
+        case render
+        case overlay
+    }
+
+    @MainActor
+    static func run(mode: Mode) {
+        if mode == .overlay {
+            _ = NSApplication.shared
+        }
+        guard let base = makeBaseImage(width: 1000, height: 700) else {
+            print("selftest: unable to create base image")
+            return
+        }
+
+        switch mode {
+        case .render:
+            let annotations: [Annotation] = [
+                .rect(CGRect(x: 80, y: 110, width: 420, height: 230)),
+                .ellipse(CGRect(x: 660, y: 120, width: 220, height: 150)),
+                .arrow(from: CGPoint(x: 700, y: 330), to: CGPoint(x: 860, y: 430)),
+                .pen(points: [
+                    CGPoint(x: 120, y: 380),
+                    CGPoint(x: 180, y: 420),
+                    CGPoint(x: 240, y: 370),
+                    CGPoint(x: 300, y: 430),
+                    CGPoint(x: 360, y: 390)
+                ]),
+                .mosaic(CGRect(x: 100, y: 470, width: 460, height: 70)),
+                .text("示例标注 Swallow", CGPoint(x: 640, y: 520))
+            ]
+            guard let output = AnnotationRenderer.render(
+                baseCrop: base,
+                annotations: annotations,
+                pointSize: CGSize(width: 1000, height: 700)
+            ) else {
+                print("selftest: render failed")
+                return
+            }
+            writePNG(output, to: "/tmp/swallow-selftest-render.png")
+            print("selftest render: /tmp/swallow-selftest-render.png")
+
+        case .overlay:
+            guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+                print("selftest: no screen")
+                return
+            }
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            let container = OverlayContentView(
+                frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
+                baseImage: base,
+                screen: screen
+            )
+            window.contentView = container
+            let view = container.canvas
+            view.prepareForTest(
+                selection: CGRect(x: 100, y: 80, width: 800, height: 540),
+                annotations: [
+                    .rect(CGRect(x: 30, y: 30, width: 320, height: 140)),
+                    .ellipse(CGRect(x: 400, y: 40, width: 180, height: 110)),
+                    .arrow(from: CGPoint(x: 600, y: 60), to: CGPoint(x: 760, y: 160)),
+                    .pen(points: [
+                        CGPoint(x: 60, y: 220),
+                        CGPoint(x: 120, y: 260),
+                        CGPoint(x: 180, y: 210),
+                        CGPoint(x: 240, y: 270)
+                    ]),
+                    .mosaic(CGRect(x: 420, y: 300, width: 240, height: 80)),
+                    .text("示例标注", CGPoint(x: 60, y: 330))
+                ],
+                tool: .rect
+            )
+            snapshot(view: container, window: window, path: "/tmp/swallow-selftest-overlay.png")
+
+            let idleWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            let idleContainer = OverlayContentView(
+                frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
+                baseImage: base,
+                screen: screen
+            )
+            idleWindow.contentView = idleContainer
+            snapshot(view: idleContainer, window: idleWindow, path: "/tmp/swallow-selftest-idle.png")
+
+            let selectWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            let selectContainer = OverlayContentView(
+                frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
+                baseImage: base,
+                screen: screen
+            )
+            selectContainer.canvas.prepareSelectingForTest(selection: CGRect(x: 180, y: 140, width: 560, height: 380))
+            selectWindow.contentView = selectContainer
+            snapshot(view: selectContainer, window: selectWindow, path: "/tmp/swallow-selftest-select.png")
+
+            runLongShotUI()
+        }
+    }
+
+    @MainActor
+    private static func runLongShotUI() {
+        guard let image = makeScrollSource(width: 900, height: 3000) else {
+            print("longui: image failed")
+            return
+        }
+        let shot = LongShot(
+            image: image,
+            pointSize: CGSize(width: 450, height: 1500),
+            warning: nil
+        )
+        let preview = LongShotPreviewView(shot: shot)
+        preview.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
+        preview.layoutSubtreeIfNeeded()
+        snapshot(view: preview, path: "/tmp/swallow-selftest-longpreview.png")
+
+        let warningShot = LongShot(
+            image: image,
+            pointSize: CGSize(width: 450, height: 1500),
+            warning: "部分内容因滚动过快未拼接"
+        )
+        let warningPreview = LongShotPreviewView(shot: warningShot)
+        warningPreview.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
+        warningPreview.layoutSubtreeIfNeeded()
+        snapshot(view: warningPreview, path: "/tmp/swallow-selftest-longpreview-warning.png")
+
+        let hud = ScrollCaptureHUD(frame: CGRect(x: 0, y: 0, width: 340, height: 56))
+        hud.setStatus("已拼合 1234 px · 继续向下滚动", warning: false)
+        if let content = hud.contentView {
+            content.frame = CGRect(x: 0, y: 0, width: 340, height: 56)
+            content.layoutSubtreeIfNeeded()
+            snapshot(view: content, path: "/tmp/swallow-selftest-hud.png")
+        }
+
+        if let content = hud.contentView {
+            hud.setStatus("滚动过快，请慢一点或往回滚一些", warning: true)
+            content.layoutSubtreeIfNeeded()
+            snapshot(view: content, path: "/tmp/swallow-selftest-hud-warning.png")
+        }
+    }
+
+    @MainActor
+    private static func snapshot(view: NSView, window: NSWindow, path: String) {
+        view.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        snapshot(view: view, path: path)
+    }
+
+    @MainActor
+    private static func snapshot(view: NSView, path: String) {
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            print("selftest: cache bitmap failed")
+            return
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            print("selftest: png failed")
+            return
+        }
+        let url = URL(fileURLWithPath: path)
+        try? png.write(to: url)
+        print("selftest snapshot: \(url.path)")
+    }
+
+    private static let captureTestLog = URL(fileURLWithPath: "/tmp/swallow-capture-test.log")
+
+    private static func captureLog(_ message: String) {
+        print(message)
+        let line = message + "\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: captureTestLog) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: captureTestLog)
+        }
+    }
+
+    @MainActor
+    static func runCaptureTest() {
+        try? FileManager.default.removeItem(at: Self.captureTestLog)
+        guard ScreenPermission.isGranted else {
+            captureLog("capture-test: screenRecording=false")
+            return
+        }
+        let screens = NSScreen.screens
+        let ids = screens.compactMap {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        }
+        var images: [CGDirectDisplayID: CGImage] = [:]
+        var failure: String?
+        var finished = false
+        Task {
+            do {
+                images = try await ScreenCapture.capture(displayIDs: ids)
+            } catch {
+                failure = error.localizedDescription
+            }
+            finished = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !finished && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        if let failure {
+            captureLog("capture-test: failed: \(failure)")
+            return
+        }
+        for screen in screens {
+            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            captureLog("screen id=\(id) points=\(Int(screen.frame.width))x\(Int(screen.frame.height)) scale=\(screen.backingScaleFactor)")
+            if let image = images[id] {
+                // Dimensions only: never persist full-display pixels to predictable temp paths.
+                captureLog("  captured=\(image.width)x\(image.height)")
+            } else {
+                captureLog("  captured=nil")
+            }
+        }
+    }
+
+    @MainActor
+    static func runDiagnostics() {
+        _ = NSApplication.shared
+        print("bundle=\(Bundle.main.bundleURL.path)")
+        print("screenRecording=\(ScreenPermission.isGranted)")
+        for screen in NSScreen.screens {
+            let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+            print("screen id=\(id) frame=\(screen.frame) scale=\(screen.backingScaleFactor)")
+        }
+        let hotKey = HotKey()
+        let combinations: [(String, UInt32, UInt32)] = [
+            ("⌥⌘A", UInt32(kVK_ANSI_A), UInt32(cmdKey | optionKey)),
+            ("⌃⌘A", UInt32(kVK_ANSI_A), UInt32(cmdKey | controlKey)),
+            ("⌥⇧A", UInt32(kVK_ANSI_A), UInt32(optionKey | shiftKey))
+        ]
+        for combination in combinations {
+            let ok = hotKey.register(keyCode: combination.1, modifiers: combination.2)
+            print("hotkey \(combination.0)=\(ok)")
+            hotKey.unregister()
+        }
+    }
+
+    @MainActor
+    static func runOCRTest() {
+        guard let base = makeBaseImage(width: 1000, height: 700) else {
+            print("ocrtest: unable to create base image")
+            return
+        }
+        let crop = CGRect(x: 60, y: 430, width: 520, height: 170)
+        guard let image = base.cropping(to: crop) else {
+            print("ocrtest: unable to crop")
+            return
+        }
+        var result: String?
+        var finished = false
+        OCRService.recognize(in: image) { text in
+            result = text
+            finished = true
+        }
+        let deadline = Date().addingTimeInterval(15)
+        while !finished && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        print("ocrtest:\n\(result ?? "<no result>")")
+    }
+
+    @MainActor
+    private static func makeBaseImage(width: Int, height: Int) -> CGImage? {
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+        let size = CGSize(width: width, height: height)
+
+        let colors = [
+            CGColor(srgbRed: 0.10, green: 0.14, blue: 0.20, alpha: 1),
+            CGColor(srgbRed: 0.19, green: 0.30, blue: 0.41, alpha: 1)
+        ] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+            ctx.drawLinearGradient(
+                gradient,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: size.width, y: size.height),
+                options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+            )
+        }
+
+        // Fake menu bar.
+        ctx.setFillColor(CGColor(srgbRed: 0.06, green: 0.07, blue: 0.10, alpha: 0.75))
+        ctx.fill(CGRect(x: 0, y: 0, width: size.width, height: 38))
+        AnnotationRenderer.drawText(
+            "Swallow · 截图小工具",
+            at: CGPoint(x: 20, y: 9),
+            fontSize: 15,
+            color: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.9),
+            in: ctx
+        )
+
+        // Card.
+        let card = CGRect(x: 60, y: 90, width: 520, height: 300)
+        ctx.setFillColor(CGColor(srgbRed: 0.98, green: 0.99, blue: 1, alpha: 1))
+        ctx.addPath(CGPath(roundedRect: card, cornerWidth: 16, cornerHeight: 16, transform: nil))
+        ctx.fillPath()
+        AnnotationRenderer.drawText(
+            "截图编辑器",
+            at: CGPoint(x: card.minX + 28, y: card.minY + 28),
+            fontSize: 26,
+            color: CGColor(srgbRed: 0.10, green: 0.13, blue: 0.18, alpha: 1),
+            in: ctx
+        )
+        AnnotationRenderer.drawText(
+            "矩形 · 椭圆 · 箭头 · 画笔 · 马赛克 · 文字",
+            at: CGPoint(x: card.minX + 28, y: card.minY + 78),
+            fontSize: 15,
+            color: CGColor(srgbRed: 0.36, green: 0.42, blue: 0.50, alpha: 1),
+            in: ctx
+        )
+        for index in 0..<4 {
+            let line = CGRect(x: card.minX + 28, y: card.minY + 118 + CGFloat(index) * 34, width: 300 - CGFloat(index) * 36, height: 10)
+            ctx.setFillColor(CGColor(srgbRed: 0.86, green: 0.89, blue: 0.93, alpha: 1))
+            ctx.addPath(CGPath(roundedRect: line, cornerWidth: 5, cornerHeight: 5, transform: nil))
+            ctx.fillPath()
+        }
+
+        // Swatches.
+        let swatchColors: [CGColor] = [
+            CGColor(srgbRed: 1.0, green: 0.23, blue: 0.18, alpha: 1),
+            CGColor(srgbRed: 1.0, green: 0.62, blue: 0.10, alpha: 1),
+            CGColor(srgbRed: 0.20, green: 0.78, blue: 0.45, alpha: 1),
+            CGColor(srgbRed: 0.20, green: 0.55, blue: 1.0, alpha: 1),
+            CGColor(srgbRed: 0.68, green: 0.36, blue: 0.95, alpha: 1)
+        ]
+        for (index, color) in swatchColors.enumerated() {
+            let rect = CGRect(x: 640, y: 90 + CGFloat(index) * 58, width: 300, height: 44)
+            ctx.setFillColor(color)
+            ctx.addPath(CGPath(roundedRect: rect, cornerWidth: 12, cornerHeight: 12, transform: nil))
+            ctx.fillPath()
+        }
+
+        // Sensitive-looking text block for mosaic.
+        let panel = CGRect(x: 60, y: 430, width: 520, height: 170)
+        ctx.setFillColor(CGColor(srgbRed: 0.96, green: 0.97, blue: 0.99, alpha: 1))
+        ctx.addPath(CGPath(roundedRect: panel, cornerWidth: 14, cornerHeight: 14, transform: nil))
+        ctx.fillPath()
+        AnnotationRenderer.drawText(
+            "账号：demo@example.com",
+            at: CGPoint(x: panel.minX + 26, y: panel.minY + 24),
+            fontSize: 17,
+            color: CGColor(srgbRed: 0.20, green: 0.24, blue: 0.30, alpha: 1),
+            in: ctx
+        )
+        AnnotationRenderer.drawText(
+            "密码：12345678  ·  密钥：MNSH-8842-XK",
+            at: CGPoint(x: panel.minX + 26, y: panel.minY + 66),
+            fontSize: 17,
+            color: CGColor(srgbRed: 0.20, green: 0.24, blue: 0.30, alpha: 1),
+            in: ctx
+        )
+        AnnotationRenderer.drawText(
+            "马赛克覆盖此区域以验证像素化效果",
+            at: CGPoint(x: panel.minX + 26, y: panel.minY + 112),
+            fontSize: 15,
+            color: CGColor(srgbRed: 0.52, green: 0.57, blue: 0.64, alpha: 1),
+            in: ctx
+        )
+
+        // Footer.
+        AnnotationRenderer.drawText(
+            "拖动选择 · 标注 · 复制 / 保存 / 贴图 / 识别文字",
+            at: CGPoint(x: 640, y: 620),
+            fontSize: 14,
+            color: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.75),
+            in: ctx
+        )
+
+        return ctx.makeImage()
+    }
+
+    private static func writePNG(_ image: CGImage, to path: String) {
+        let rep = NSBitmapImageRep(cgImage: image)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        try? data.write(to: URL(fileURLWithPath: path))
+    }
+}
+
+extension SelfTest {
+    /// Headless exercise of the scrolling stitcher with synthetic frames.
+    @MainActor
+    static func runScrollTest() {
+        let width = 900
+        let height = 4500
+        let frameHeight = 700
+        guard let source = makeScrollSource(width: width, height: height) else {
+            print("scrolltest: source image failed")
+            return
+        }
+        let offsets = [0, 380, 760, 1140, 1520, 1900, 2280, 2660, 3040, 3420, 3800]
+        var frames: [CGImage] = []
+        for offset in offsets {
+            guard let frame = source.cropping(to: CGRect(x: 0, y: offset, width: width, height: frameHeight)) else {
+                print("scrolltest: crop failed at \(offset)")
+                return
+            }
+            frames.append(frame)
+        }
+        writePNG(frames[0], to: "/tmp/swallow-scroll-frame0.png")
+        writePNG(frames[1], to: "/tmp/swallow-scroll-frame1.png")
+        guard let stitcher = ScrollStitcher(frame: frames[0]) else {
+            print("scrolltest: stitcher init failed")
+            return
+        }
+        for (index, frame) in frames.enumerated().dropFirst() {
+            let result = stitcher.addFrame(frame)
+            print("scrolltest frame \(index): \(result) total=\(stitcher.totalPixelHeight)")
+        }
+        let duplicate = stitcher.addFrame(frames.last!)
+        print("scrolltest duplicate: \(duplicate)")
+        print("scrolltest hadGap=\(stitcher.hadGap) appendedFrames=\(stitcher.appendedFrames)")
+
+        guard let stitched = stitcher.makeImage() else {
+            print("scrolltest: makeImage failed")
+            return
+        }
+        let expectedHeight = offsets.last! + frameHeight
+        print("scrolltest stitched=\(stitched.width)x\(stitched.height) expectedHeight=\(expectedHeight)")
+
+        if let expected = source.cropping(to: CGRect(x: 0, y: 0, width: width, height: expectedHeight)),
+           let diff = imageDiff(stitched, expected) {
+            print("scrolltest diff mean=\(String(format: "%.3f", diff.mean)) max=\(diff.max) mismatched=\(diff.mismatched)/\(width * expectedHeight)")
+        }
+        writePNG(stitched, to: "/tmp/swallow-selftest-scroll.png")
+        print("scrolltest image: /tmp/swallow-selftest-scroll.png")
+
+        // Small, frequent scroll steps (the common trackpad case).
+        if let smallSource = makeScrollSource(width: 900, height: 1400) {
+            let smallFrameHeight = 500
+            let smallOffsets = [0, 40, 95, 160, 240, 330]
+            var smallFrames: [CGImage] = []
+            for offset in smallOffsets {
+                if let frame = smallSource.cropping(to: CGRect(x: 0, y: offset, width: 900, height: smallFrameHeight)) {
+                    smallFrames.append(frame)
+                }
+            }
+            if smallFrames.count == smallOffsets.count, let smallStitcher = ScrollStitcher(frame: smallFrames[0]) {
+                for frame in smallFrames.dropFirst() {
+                    print("scrolltest small: \(smallStitcher.addFrame(frame)) total=\(smallStitcher.totalPixelHeight)")
+                }
+                let expected = smallOffsets.last! + smallFrameHeight
+                if let smallStitched = smallStitcher.makeImage(),
+                   let smallExpected = smallSource.cropping(to: CGRect(x: 0, y: 0, width: 900, height: expected)),
+                   let diff = imageDiff(smallStitched, smallExpected) {
+                    print("scrolltest small: height=\(smallStitched.height) expected=\(expected) diff=\(String(format: "%.3f", diff.mean)) mismatched=\(diff.mismatched)")
+                }
+            }
+        }
+
+        // A jump larger than the frame must be rejected rather than silently
+        // stitching unrelated content.
+        if let jumpStart = source.cropping(to: CGRect(x: 0, y: 0, width: width, height: frameHeight)),
+           let jumpEnd = source.cropping(to: CGRect(x: 0, y: 2000, width: width, height: frameHeight)),
+           let jumpStitcher = ScrollStitcher(frame: jumpStart) {
+            let result = jumpStitcher.addFrame(jumpEnd)
+            print("scrolltest jump(2000): \(result) total=\(jumpStitcher.totalPixelHeight)")
+        }
+    }
+
+    @MainActor
+    private static func makeScrollSource(width: Int, height: Int) -> CGImage? {
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.setFillColor(CGColor(srgbRed: 0.07, green: 0.09, blue: 0.13, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func next() -> UInt64 {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return seed
+        }
+
+        let block = 10
+        var y = 0
+        while y < height {
+            var x = 0
+            while x < width {
+                let r = Double(next() % 255) / 255.0
+                let g = Double(next() % 255) / 255.0
+                let b = Double(next() % 255) / 255.0
+                ctx.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
+                ctx.fill(CGRect(x: x, y: y, width: block, height: block))
+                x += block
+            }
+            y += block
+        }
+
+        // Large labels make seams and duplicated regions obvious by eye.
+        for labelY in stride(from: 40, to: height - 60, by: 300) {
+            ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.72))
+            ctx.fill(CGRect(x: 40, y: labelY - 10, width: 360, height: 44))
+            AnnotationRenderer.drawText(
+                "长截图测试 · 第 \(labelY) 行",
+                at: CGPoint(x: 52, y: labelY + 2),
+                fontSize: 22,
+                color: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1),
+                in: ctx
+            )
+        }
+        return ctx.makeImage()
+    }
+
+    private static func imageDiff(_ a: CGImage, _ b: CGImage) -> (mean: Double, max: Int, mismatched: Int)? {
+        guard a.width == b.width, a.height == b.height else { return nil }
+        guard let ap = rgba(a), let bp = rgba(b) else { return nil }
+        var sum = 0
+        var maxDiff = 0
+        var mismatched = 0
+        var index = 0
+        while index < min(ap.count, bp.count) {
+            for channel in 0..<3 {
+                let d = abs(Int(ap[index + channel]) - Int(bp[index + channel]))
+                sum += d
+                maxDiff = max(maxDiff, d)
+                if d > 3 { mismatched += 1 }
+            }
+            index += 4
+        }
+        let count = max(1, a.width * a.height * 3)
+        return (Double(sum) / Double(count), maxDiff, mismatched)
+    }
+
+    private static func rgba(_ image: CGImage) -> [UInt8]? {
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let ok = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let ctx = CGContext(
+                data: buffer.baseAddress,
+                width: image.width,
+                height: image.height,
+                bitsPerComponent: 8,
+                bytesPerRow: image.width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            ctx.translateBy(x: 0, y: CGFloat(image.height))
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        return ok ? pixels : nil
+    }
+}
+
+
