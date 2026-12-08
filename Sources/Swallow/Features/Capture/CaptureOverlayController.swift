@@ -1,13 +1,32 @@
 import AppKit
 
 @MainActor
-final class OverlayController: OverlayCoordinating {
+final class CaptureOverlayController: CaptureOverlayCoordinating {
 
-    private var windows: [OverlayWindow] = []
-    private var activeWindow: OverlayWindow?
+    private let screenCapture: ScreenCapturing
+    private let permission: ScreenPermissionProviding
+    private let exporter: ShotExporting
+    private let textRecognizer: TextRecognizing
+
+    private var windows: [CaptureOverlayWindow] = []
+    private var activeWindow: CaptureOverlayWindow?
     private var isCapturing = false
     private var previousApp: NSRunningApplication?
     private var scrollSession: ScrollCaptureSession?
+
+    var onPermissionRequired: (() -> Void)?
+
+    init(
+        screenCapture: ScreenCapturing = ScreenCaptureService(),
+        permission: ScreenPermissionProviding = ScreenPermissionService(),
+        exporter: ShotExporting = ShotExporter(),
+        textRecognizer: TextRecognizing = OCRService()
+    ) {
+        self.screenCapture = screenCapture
+        self.permission = permission
+        self.exporter = exporter
+        self.textRecognizer = textRecognizer
+    }
 
     var isActive: Bool {
         !windows.isEmpty
@@ -15,9 +34,9 @@ final class OverlayController: OverlayCoordinating {
 
     func beginCapture() {
         guard !isActive, !isCapturing else { return }
-        guard ScreenPermission.isGranted else {
-            ScreenPermission.request()
-            AppDelegate.shared?.showOnboarding()
+        guard permission.isGranted else {
+            permission.request()
+            onPermissionRequired?()
             return
         }
 
@@ -28,7 +47,7 @@ final class OverlayController: OverlayCoordinating {
         Task { @MainActor in
             defer { self.isCapturing = false }
             do {
-                let images = try await ScreenCapture.capture(displayIDs: displayIDs)
+                let images = try await screenCapture.capture(displayIDs: displayIDs)
                 self.present(images: images, screens: screens)
             } catch {
                 self.showCaptureError(error)
@@ -36,7 +55,7 @@ final class OverlayController: OverlayCoordinating {
         }
     }
 
-    func overlayDidBeginSelection(_ view: OverlayView) {
+    func overlayDidBeginSelection(_ view: CaptureOverlayView) {
         guard let window = window(for: view) else { return }
         guard activeWindow == nil else { return }
         activeWindow = window
@@ -49,15 +68,15 @@ final class OverlayController: OverlayCoordinating {
         window.makeFirstResponder(view)
     }
 
-    func overlayDidRequestFinish(_ view: OverlayView) {
+    func overlayDidRequestFinish(_ view: CaptureOverlayView) {
         finish()
     }
 
-    func overlay(_ view: OverlayView, pin shot: Shot, at globalRect: CGRect) {
-        PinPanels.show(shot: shot, near: globalRect, screen: view.screen)
+    func overlay(_ view: CaptureOverlayView, pin shot: Shot, at globalRect: CGRect) {
+        PinnedScreenshotPanels.show(shot: shot, near: globalRect, screen: view.screen, exporter: exporter)
     }
 
-    func overlayDidRequestScrollCapture(_ view: OverlayView) {
+    func overlayDidRequestScrollCapture(_ view: CaptureOverlayView) {
         guard let selection = view.selectionRect,
               let initialFrame = view.initialCrop,
               let displayID = Self.displayID(of: view.screen),
@@ -77,7 +96,8 @@ final class OverlayController: OverlayCoordinating {
             screen: view.screen,
             displayID: displayID,
             initialFrame: initialFrame,
-            previousApp: previousApp
+            previousApp: previousApp,
+            permission: permission
         ) { [weak self] outcome in
             self?.finishScrollCapture(outcome)
         }
@@ -98,7 +118,7 @@ final class OverlayController: OverlayCoordinating {
         switch outcome {
         case .finished(let shot):
             previousApp = nil
-            LongShotPreviewWindow.show(shot: shot)
+            ScrollCapturePreviewWindow.show(shot: shot, exporter: exporter)
         case .cancelled:
             previousApp?.activate()
             previousApp = nil
@@ -119,7 +139,7 @@ final class OverlayController: OverlayCoordinating {
         alert.runModal()
     }
 
-    private func window(for view: OverlayView) -> OverlayWindow? {
+    private func window(for view: CaptureOverlayView) -> CaptureOverlayWindow? {
         windows.first { $0.overlayView === view }
     }
 
@@ -129,11 +149,13 @@ final class OverlayController: OverlayCoordinating {
 
         for screen in screens {
             guard let id = Self.displayID(of: screen), let image = images[id] else { continue }
-            let window = OverlayWindow(screen: screen)
-            let container = OverlayContentView(
+            let window = CaptureOverlayWindow(screen: screen)
+            let container = CaptureOverlayContentView(
                 frame: CGRect(origin: .zero, size: screen.frame.size),
                 baseImage: image,
-                screen: screen
+                screen: screen,
+                exporter: exporter,
+                textRecognizer: textRecognizer
             )
             container.canvas.coordinator = self
             window.contentView = container
@@ -142,7 +164,7 @@ final class OverlayController: OverlayCoordinating {
         }
 
         guard let first = windows.first else {
-            showCaptureError(CaptureError.noDisplays)
+            showCaptureError(ScreenCaptureError.noDisplays)
             return
         }
 

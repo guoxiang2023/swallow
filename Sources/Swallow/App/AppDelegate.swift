@@ -5,11 +5,11 @@ import ServiceManagement
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
-    static weak var shared: AppDelegate?
-
-    private let hotKey = HotKey()
-    private let overlay = OverlayController()
+    private let hotKey = GlobalHotKey()
+    private let overlay = CaptureOverlayController()
     private let onboarding = OnboardingWindowController()
+    private let exporter = ShotExporter()
+    private let permission = ScreenPermissionService()
     private var statusItem: NSStatusItem!
     private var statusMenu: NSMenu!
     private var hotKeyMenu: NSMenu!
@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Self.shared = self
+        overlay.onPermissionRequired = { [weak self] in self?.showOnboarding() }
 
         let saved = UserDefaults.standard.integer(forKey: "hotkeyPreset")
         presetIndex = (0..<presets.count).contains(saved) ? saved : 0
@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupStatusItem()
         setupHotKey()
 
-        if !ScreenPermission.isGranted {
+        if !permission.isGranted {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 Task { @MainActor in self.showOnboarding() }
             }
@@ -128,7 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        permissionItem.title = ScreenPermission.isGranted ? "屏幕录制权限：已授权" : "屏幕录制权限：未授权"
+        permissionItem.title = permission.isGranted ? "屏幕录制权限：已授权" : "屏幕录制权限：未授权"
         launchItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         for (index, item) in hotKeyMenu.items.enumerated() {
             item.state = index == presetIndex ? .on : .off
@@ -189,7 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openFolderAction() {
-        ImageOutput.openFolder()
+        exporter.openFolder()
     }
 
     @objc private func permissionAction() {

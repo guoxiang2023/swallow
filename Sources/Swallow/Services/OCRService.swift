@@ -1,9 +1,16 @@
 import CoreGraphics
 import Vision
 
-enum OCRService {
+/// Recognizes text in a selection image on a background queue.
+protocol TextRecognizing {
+    func recognize(in image: CGImage, completion: @escaping @MainActor (String?) -> Void)
+}
+
+struct OCRService: TextRecognizing {
+    nonisolated init() {}
+
     /// Recognizes text on a background queue; completion is delivered on the main actor.
-    static func recognize(in image: CGImage, completion: @escaping @MainActor (String?) -> Void) {
+    func recognize(in image: CGImage, completion: @escaping @MainActor (String?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate

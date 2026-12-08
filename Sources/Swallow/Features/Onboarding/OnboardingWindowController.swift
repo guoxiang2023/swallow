@@ -2,8 +2,13 @@ import AppKit
 
 @MainActor
 final class OnboardingWindowController {
+    private let permission: ScreenPermissionProviding
     private var window: NSWindow?
     private var statusLabel: NSTextField?
+
+    init(permission: ScreenPermissionProviding = ScreenPermissionService()) {
+        self.permission = permission
+    }
 
     func show() {
         if let window {
@@ -86,14 +91,14 @@ final class OnboardingWindowController {
     }
 
     @objc private func requestAndOpen() {
-        ScreenPermission.request()
-        ScreenPermission.openSettings()
+        permission.request()
+        permission.openSettings()
         statusLabel?.stringValue = "当前状态：已发送授权请求。请勾选 Swallow，然后点击“重启 Swallow”。"
         statusLabel?.textColor = .systemBlue
     }
 
     @objc private func recheck() {
-        if ScreenPermission.isGranted {
+        if permission.isGranted {
             statusLabel?.stringValue = "当前状态：已授权。点击“重启 Swallow”让权限生效。"
             statusLabel?.textColor = .systemGreen
         } else {
@@ -103,7 +108,7 @@ final class OnboardingWindowController {
     }
 
     @objc private func relaunch() {
-        ScreenPermission.relaunch()
+        AppRelauncher.relaunch()
     }
 
     @objc private func closeWindow() {

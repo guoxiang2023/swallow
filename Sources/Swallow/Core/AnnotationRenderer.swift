@@ -3,11 +3,6 @@ import CoreText
 
 enum AnnotationRenderer {
 
-    static let strokeColor = CGColor(srgbRed: 1.0, green: 0.23, blue: 0.18, alpha: 1.0)
-    static let lineWidth: CGFloat = 2.0
-    static let textFontSize: CGFloat = 16.0
-    static let textTopPadding: CGFloat = 3.0
-    static let mosaicBlockSize: CGFloat = 10.0
 
     /// Draws a CGImage upright into a context whose origin is the top-left corner.
     static func drawImageTopLeft(_ image: CGImage, in rect: CGRect, ctx: CGContext) {
@@ -49,9 +44,9 @@ enum AnnotationRenderer {
         selectionSize: CGSize
     ) {
         ctx.saveGState()
-        ctx.setStrokeColor(strokeColor)
-        ctx.setFillColor(strokeColor)
-        ctx.setLineWidth(lineWidth)
+        ctx.setStrokeColor(AnnotationStyle.strokeColor)
+        ctx.setFillColor(AnnotationStyle.strokeColor)
+        ctx.setLineWidth(AnnotationStyle.lineWidth)
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
@@ -76,9 +71,9 @@ enum AnnotationRenderer {
             drawText(
                 string,
                 at: point,
-                fontSize: textFontSize,
-                color: strokeColor,
-                topPadding: textTopPadding,
+                fontSize: AnnotationStyle.textFontSize,
+                color: AnnotationStyle.strokeColor,
+                topPadding: AnnotationStyle.textTopPadding,
                 in: ctx
             )
         }
@@ -167,8 +162,8 @@ enum AnnotationRenderer {
         ).integral.intersection(CGRect(x: 0, y: 0, width: baseCrop.width, height: baseCrop.height))
         guard sourceRect.width >= 1, sourceRect.height >= 1, let crop = baseCrop.cropping(to: sourceRect) else { return }
 
-        let columns = max(1, Int((rect.width / mosaicBlockSize).rounded()))
-        let rows = max(1, Int((rect.height / mosaicBlockSize).rounded()))
+        let columns = max(1, Int((rect.width / AnnotationStyle.mosaicBlockSize).rounded()))
+        let rows = max(1, Int((rect.height / AnnotationStyle.mosaicBlockSize).rounded()))
         guard let small = CGContext(
             data: nil,
             width: columns,

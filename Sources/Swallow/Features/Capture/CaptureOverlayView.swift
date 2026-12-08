@@ -1,47 +1,33 @@
 import AppKit
 
 @MainActor
-protocol OverlayCoordinating: AnyObject {
-    func overlayDidBeginSelection(_ view: OverlayView)
-    func overlayDidRequestFinish(_ view: OverlayView)
-    func overlay(_ view: OverlayView, pin shot: Shot, at globalRect: CGRect)
-    func overlayDidRequestScrollCapture(_ view: OverlayView)
+/// Coordinates the overlay with the capture session owner.
+protocol CaptureOverlayCoordinating: AnyObject {
+    func overlayDidBeginSelection(_ view: CaptureOverlayView)
+    func overlayDidRequestFinish(_ view: CaptureOverlayView)
+    func overlay(_ view: CaptureOverlayView, pin shot: Shot, at globalRect: CGRect)
+    func overlayDidRequestScrollCapture(_ view: CaptureOverlayView)
 }
 
-final class OverlayView: NSView, NSTextFieldDelegate {
+final class CaptureOverlayView: NSView {
 
-    weak var coordinator: OverlayCoordinating?
+    weak var coordinator: CaptureOverlayCoordinating?
     let screen: NSScreen
     let baseImage: CGImage
 
-    private enum Phase: Equatable {
-        case idle
-        case selecting
-        case moving
-        case resizing
-        case drawing
-        case editing
-    }
-
-    private struct EdgeFlags: OptionSet {
-        let rawValue: Int
-        static let left = EdgeFlags(rawValue: 1 << 0)
-        static let right = EdgeFlags(rawValue: 1 << 1)
-        static let top = EdgeFlags(rawValue: 1 << 2)
-        static let bottom = EdgeFlags(rawValue: 1 << 3)
-    }
-
-    private let toolbar = ToolbarView(frame: .zero)
+    private let toolbar = AnnotationToolbarView(frame: .zero)
+    private let renderer = CaptureOverlayRenderer()
+    private let textEditor = TextAnnotationEditor()
+    private let exporter: ShotExporting
+    private let textRecognizer: TextRecognizing
     private var selection: CGRect?
     private var annotations: [Annotation] = []
     private var tool: Tool?
-    private var phase: Phase = .idle
+    private var phase: CaptureOverlayPhase = .idle
     private var dragStart: CGPoint = .zero
     private var dragOriginalSelection: CGRect?
-    private var resizeEdges: EdgeFlags = []
+    private var resizeEdges: ResizeEdge = []
     private var currentAnnotation: Annotation?
-    private var textField: NSTextField?
-    private var textFieldOrigin: CGPoint?
     private var toast: String?
     private var toastTimer: Timer?
     private var isInactive = false
@@ -51,30 +37,29 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     /// The selected pixels from the frozen full-screen capture. This becomes
     /// the first frame of a scrolling capture, so the page top is never lost.
     var initialCrop: CGImage? {
-        guard let selection, bounds.width > 0, bounds.height > 0 else { return nil }
-        let sx = CGFloat(baseImage.width) / bounds.width
-        let sy = CGFloat(baseImage.height) / bounds.height
-        var rect = CGRect(
-            x: selection.minX * sx,
-            y: selection.minY * sy,
-            width: selection.width * sx,
-            height: selection.height * sy
-        ).integral
-        rect = rect.intersection(CGRect(x: 0, y: 0, width: baseImage.width, height: baseImage.height))
-        guard rect.width > 1, rect.height > 1 else { return nil }
-        return baseImage.cropping(to: rect)
+        guard let selection else { return nil }
+        return CaptureImageCropper.crop(image: baseImage, bounds: bounds.size, rect: selection)
     }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    init(frame frameRect: NSRect, baseImage: CGImage, screen: NSScreen) {
+    init(
+        frame frameRect: NSRect,
+        baseImage: CGImage,
+        screen: NSScreen,
+        exporter: ShotExporting = ShotExporter(),
+        textRecognizer: TextRecognizing = OCRService()
+    ) {
         self.baseImage = baseImage
         self.screen = screen
+        self.exporter = exporter
+        self.textRecognizer = textRecognizer
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         setupToolbar()
+        setupTextEditor()
     }
 
     required init?(coder: NSCoder) {
@@ -93,8 +78,8 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
         toolbar.onUndo = { [weak self] in
             guard let self else { return }
-            if self.textField != nil {
-                self.cancelTextEditing()
+            if self.textEditor.isEditing {
+                self.textEditor.cancel()
             } else {
                 self.undoLastAnnotation()
             }
@@ -132,6 +117,22 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
     }
 
+    private func setupTextEditor() {
+        textEditor.onCommit = { [weak self] text, origin in
+            guard let self else { return }
+            self.annotations.append(.text(text, origin))
+            self.toolbar.setUndoEnabled(true)
+            self.needsDisplay = true
+        }
+        textEditor.onFinish = { [weak self] in
+            guard let self else { return }
+            if self.window?.firstResponder is NSText {
+                self.window?.makeFirstResponder(self)
+            }
+            self.needsDisplay = true
+        }
+    }
+
     func prepareSelectingForTest(selection: CGRect) {
         self.selection = selection
         self.phase = .selecting
@@ -154,133 +155,21 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-
-        if isInactive {
-            ctx.setFillColor(NSColor.black.withAlphaComponent(0.62).cgColor)
-            ctx.fill(bounds)
-            drawPill("截图进行中 · 按 Esc 取消", font: .systemFont(ofSize: 13), centerX: bounds.midX, top: 44)
-            return
-        }
-
-        if let selection {
-            ctx.saveGState()
-            ctx.setFillColor(NSColor.black.withAlphaComponent(0.42).cgColor)
-            ctx.addRect(bounds)
-            ctx.addRect(selection)
-            ctx.fillPath(using: .evenOdd)
-            ctx.restoreGState()
-
-            if !annotations.isEmpty || currentAnnotation != nil, let crop = baseCrop(for: selection) {
-                ctx.saveGState()
-                ctx.clip(to: selection)
-                ctx.translateBy(x: selection.minX, y: selection.minY)
-                for annotation in annotations {
-                    AnnotationRenderer.draw(annotation, in: ctx, baseCrop: crop, selectionSize: selection.size)
-                }
-                if let currentAnnotation {
-                    AnnotationRenderer.draw(currentAnnotation, in: ctx, baseCrop: crop, selectionSize: selection.size)
-                }
-                ctx.restoreGState()
-            }
-
-            drawSelectionBorder(selection, ctx: ctx)
-
-            if phase == .selecting || phase == .resizing || phase == .moving {
-                drawSizeBadge(for: selection)
-            }
-        } else {
-            ctx.setFillColor(NSColor.black.withAlphaComponent(0.32).cgColor)
-            ctx.fill(bounds)
-        }
-
-        if phase == .idle {
-            drawPill("拖动选择截图区域 · Esc 取消", font: .systemFont(ofSize: 13), centerX: bounds.midX, top: 44)
-        }
-        if let toast {
-            drawPill(toast, font: .systemFont(ofSize: 13), centerX: bounds.midX, top: 96)
-        }
-    }
-
-    private func drawSelectionBorder(_ rect: CGRect, ctx: CGContext) {
-        ctx.saveGState()
-        ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.55).cgColor)
-        ctx.setLineWidth(3)
-        ctx.stroke(rect)
-        ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.95).cgColor)
-        ctx.setLineWidth(1)
-        ctx.stroke(rect)
-
-        let handle: CGFloat = 6
-        let corners = [
-            CGPoint(x: rect.minX, y: rect.minY),
-            CGPoint(x: rect.maxX, y: rect.minY),
-            CGPoint(x: rect.minX, y: rect.maxY),
-            CGPoint(x: rect.maxX, y: rect.maxY)
-        ]
-        for corner in corners {
-            let square = CGRect(
-                x: corner.x - handle / 2,
-                y: corner.y - handle / 2,
-                width: handle,
-                height: handle
-            )
-            ctx.setFillColor(NSColor.white.cgColor)
-            ctx.fill(square)
-            ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.5).cgColor)
-            ctx.setLineWidth(1)
-            ctx.stroke(square)
-        }
-        ctx.restoreGState()
-    }
-
-    private func drawSizeBadge(for rect: CGRect) {
-        let text = "\(Int(rect.width.rounded())) × \(Int(rect.height.rounded()))"
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: NSColor.white
-        ]
-        let textSize = (text as NSString).size(withAttributes: attributes)
-        var top = rect.minY - textSize.height - 6
-        if top < 6 { top = rect.minY + 8 }
-        let background = CGRect(
-            x: rect.minX,
-            y: top,
-            width: textSize.width + 12,
-            height: textSize.height + 5
+        let needsBaseCrop = !annotations.isEmpty || currentAnnotation != nil
+        let baseCrop = needsBaseCrop ? selection.flatMap {
+            CaptureImageCropper.crop(image: baseImage, bounds: bounds.size, rect: $0)
+        } : nil
+        let state = CaptureOverlayRenderState(
+            bounds: bounds,
+            selection: selection,
+            annotations: annotations,
+            currentAnnotation: currentAnnotation,
+            phase: phase,
+            isInactive: isInactive,
+            toast: toast,
+            baseCrop: baseCrop
         )
-        NSColor(calibratedWhite: 0.08, alpha: 0.82).setFill()
-        NSBezierPath(roundedRect: background, xRadius: 4, yRadius: 4).fill()
-        (text as NSString).draw(
-            at: CGPoint(x: background.minX + 6, y: background.minY + 2),
-            withAttributes: attributes
-        )
-    }
-
-    private func drawPill(
-        _ text: String,
-        font: NSFont,
-        centerX: CGFloat,
-        top: CGFloat
-    ) {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.95)
-        ]
-        let textSize = (text as NSString).size(withAttributes: attributes)
-        let horizontal: CGFloat = 10
-        let vertical: CGFloat = 6
-        let rect = CGRect(
-            x: centerX - textSize.width / 2 - horizontal,
-            y: top,
-            width: textSize.width + horizontal * 2,
-            height: textSize.height + vertical * 2
-        )
-        NSColor(calibratedWhite: 0.08, alpha: 0.82).setFill()
-        NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
-        (text as NSString).draw(
-            at: CGPoint(x: rect.minX + horizontal, y: rect.minY + vertical - 1),
-            withAttributes: attributes
-        )
+        renderer.draw(state, in: ctx)
     }
 
     private func showToast(_ message: String) {
@@ -315,7 +204,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
         toolbar.isHidden = false
         let width = toolbar.preferredWidth
-        let height = ToolbarView.height
+        let height = AnnotationToolbarView.height
         var x = selection.midX - width / 2
         x = max(8, min(x, bounds.width - width - 8))
         var y = selection.maxY + 8
@@ -329,36 +218,15 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         toolbar.needsLayout = true
     }
 
-    private func baseCrop(for rect: CGRect) -> CGImage? {
-        let clipped = rect.intersection(bounds)
-        guard clipped.width > 0, clipped.height > 0, bounds.width > 0, bounds.height > 0 else { return nil }
-        let scaleX = CGFloat(baseImage.width) / bounds.width
-        let scaleY = CGFloat(baseImage.height) / bounds.height
-        var pixelRect = CGRect(
-            x: clipped.minX * scaleX,
-            y: clipped.minY * scaleY,
-            width: clipped.width * scaleX,
-            height: clipped.height * scaleY
-        ).integral
-        let imageBounds = CGRect(x: 0, y: 0, width: baseImage.width, height: baseImage.height)
-        pixelRect = pixelRect.intersection(imageBounds)
-        guard pixelRect.width >= 1, pixelRect.height >= 1 else { return nil }
-        return baseImage.cropping(to: pixelRect)
-    }
-
     private func makeShot() -> Shot? {
         commitText()
         guard let selection else { return nil }
-        let outputRect = selection.integral.intersection(bounds)
-        guard outputRect.width >= 2, outputRect.height >= 2 else { return nil }
-        guard let crop = baseCrop(for: outputRect) else { return nil }
-        let pointSize = CGSize(width: outputRect.width, height: outputRect.height)
-        guard let rendered = AnnotationRenderer.render(
-            baseCrop: crop,
-            annotations: annotations,
-            pointSize: pointSize
-        ) else { return nil }
-        return Shot(image: rendered, pointSize: pointSize)
+        return CaptureImageCropper.renderShot(
+            image: baseImage,
+            bounds: bounds,
+            selection: selection,
+            annotations: annotations
+        )
     }
 
     // MARK: - Mouse
@@ -376,7 +244,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
 
         if let selection {
-            if tool == nil, let edges = edges(at: point, in: selection) {
+            if tool == nil, let edges = SelectionGeometry.edges(at: point, in: selection) {
                 resizeEdges = edges
                 dragStart = point
                 dragOriginalSelection = selection
@@ -422,12 +290,8 @@ final class OverlayView: NSView, NSTextFieldDelegate {
             selection = CGRect(from: dragStart, to: point)
         case .moving:
             guard let original = dragOriginalSelection else { break }
-            let dx = point.x - dragStart.x
-            let dy = point.y - dragStart.y
-            var origin = CGPoint(x: original.minX + dx, y: original.minY + dy)
-            origin.x = min(max(0, origin.x), max(0, bounds.width - original.width))
-            origin.y = min(max(0, origin.y), max(0, bounds.height - original.height))
-            selection = CGRect(origin: origin, size: original.size)
+            let delta = CGVector(dx: point.x - dragStart.x, dy: point.y - dragStart.y)
+            selection = SelectionGeometry.moved(original, by: delta, within: bounds)
             positionToolbar()
         case .resizing:
             updateResize(to: point)
@@ -521,29 +385,13 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
     private func updateResize(to point: CGPoint) {
         guard let original = dragOriginalSelection, !resizeEdges.isEmpty else { return }
-        let dx = point.x - dragStart.x
-        let dy = point.y - dragStart.y
-        let minimum: CGFloat = 20
-
-        var minX = original.minX
-        var maxX = original.maxX
-        var minY = original.minY
-        var maxY = original.maxY
-
-        if resizeEdges.contains(.left) {
-            minX = max(0, min(original.minX + dx, maxX - minimum))
-        }
-        if resizeEdges.contains(.right) {
-            maxX = min(bounds.width, max(original.maxX + dx, minX + minimum))
-        }
-        if resizeEdges.contains(.top) {
-            minY = max(0, min(original.minY + dy, maxY - minimum))
-        }
-        if resizeEdges.contains(.bottom) {
-            maxY = min(bounds.height, max(original.maxY + dy, minY + minimum))
-        }
-
-        let newRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+        let delta = CGVector(dx: point.x - dragStart.x, dy: point.y - dragStart.y)
+        let newRect = SelectionGeometry.resized(
+            original,
+            by: delta,
+            edges: resizeEdges,
+            within: bounds
+        )
         guard let oldSelection = selection else {
             selection = newRect
             return
@@ -557,20 +405,6 @@ final class OverlayView: NSView, NSTextFieldDelegate {
         }
         selection = newRect
         positionToolbar()
-    }
-
-    private func edges(at point: CGPoint, in rect: CGRect) -> EdgeFlags? {
-        let tolerance: CGFloat = 6
-        guard point.x >= rect.minX - tolerance,
-              point.x <= rect.maxX + tolerance,
-              point.y >= rect.minY - tolerance,
-              point.y <= rect.maxY + tolerance else { return nil }
-        var edges: EdgeFlags = []
-        if abs(point.x - rect.minX) <= tolerance { edges.insert(.left) }
-        if abs(point.x - rect.maxX) <= tolerance { edges.insert(.right) }
-        if abs(point.y - rect.minY) <= tolerance { edges.insert(.top) }
-        if abs(point.y - rect.maxY) <= tolerance { edges.insert(.bottom) }
-        return edges.isEmpty ? nil : edges
     }
 
     private func clearSelectionState() {
@@ -599,13 +433,13 @@ final class OverlayView: NSView, NSTextFieldDelegate {
 
     private func copyAndClose() {
         guard let shot = makeShot() else { return }
-        ImageOutput.copyToPasteboard(shot)
+        exporter.copyToPasteboard(shot)
         coordinator?.overlayDidRequestFinish(self)
     }
 
     private func saveAndClose() {
         guard let shot = makeShot() else { return }
-        if ImageOutput.save(shot) != nil {
+        if exporter.save(shot) != nil {
             coordinator?.overlayDidRequestFinish(self)
         } else {
             showToast("保存失败")
@@ -625,11 +459,12 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     }
 
     private func recognizeText() {
-        guard let selection = selection?.integral.intersection(bounds), let crop = baseCrop(for: selection) else {
+        guard let selection,
+              let crop = CaptureImageCropper.crop(image: baseImage, bounds: bounds.size, rect: selection) else {
             return
         }
         showToast("正在识别文字…")
-        OCRService.recognize(in: crop) { [weak self] text in
+        textRecognizer.recognize(in: crop) { [weak self] text in
             guard let self else { return }
             guard let text else {
                 self.showToast("未识别到文字")
@@ -651,86 +486,22 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     // MARK: - Text tool
 
     private func beginText(at point: CGPoint) {
-        commitText()
-        textFieldOrigin = selectionLocal(point)
-        let font = NSFont.systemFont(ofSize: AnnotationRenderer.textFontSize)
-        let height = ceil(font.ascender - font.descender) + 6
-        let maxWidth = max(60, bounds.width - point.x - 10)
-        let width = min(240, maxWidth)
-        let field = NSTextField(frame: CGRect(x: point.x, y: point.y, width: width, height: height))
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.font = font
-        field.textColor = NSColor(srgbRed: 1.0, green: 0.23, blue: 0.18, alpha: 1.0)
-        field.usesSingleLineMode = true
-        field.cell?.wraps = false
-        field.cell?.isScrollable = true
-        field.delegate = self
-        field.target = self
-        field.action = #selector(textFieldAction)
-        addSubview(field)
-        textField = field
-        window?.makeFirstResponder(field)
-        field.currentEditor()?.selectAll(nil)
-    }
-
-    @objc private func textFieldAction() {
-        commitText()
+        textEditor.begin(
+            at: point,
+            localOrigin: selectionLocal(point),
+            maxWidth: max(60, bounds.width - point.x - 10),
+            in: self
+        )
     }
 
     private func commitText() {
-        guard let field = textField else { return }
-        let string = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let origin = textFieldOrigin ?? selectionLocal(field.frame.origin)
-        textFieldOrigin = nil
-        textField = nil
-        field.delegate = nil
-        field.removeFromSuperview()
-        if window?.firstResponder is NSText {
-            window?.makeFirstResponder(self)
-        }
-        if !string.isEmpty {
-            annotations.append(.text(string, origin))
-            toolbar.setUndoEnabled(true)
-        }
-        needsDisplay = true
-    }
-
-    private func cancelTextEditing() {
-        guard let field = textField else { return }
-        textFieldOrigin = nil
-        textField = nil
-        field.delegate = nil
-        field.removeFromSuperview()
-        if window?.firstResponder is NSText {
-            window?.makeFirstResponder(self)
-        }
-        needsDisplay = true
-    }
-
-    func controlTextDidEndEditing(_ obj: Notification) {
-        if textField != nil {
-            commitText()
-        }
-    }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            cancelTextEditing()
-            return true
-        }
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            commitText()
-            return true
-        }
-        return false
+        textEditor.commit()
     }
 
     // MARK: - Keyboard
 
     override func keyDown(with event: NSEvent) {
-        guard textField == nil else {
+        guard !textEditor.isEditing else {
             super.keyDown(with: event)
             return
         }
@@ -775,7 +546,7 @@ final class OverlayView: NSView, NSTextFieldDelegate {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard textField == nil, event.modifierFlags.contains(.command) else {
+        guard !textEditor.isEditing, event.modifierFlags.contains(.command) else {
             return super.performKeyEquivalent(with: event)
         }
         switch event.charactersIgnoringModifiers?.lowercased() {
@@ -848,16 +619,5 @@ final class OverlayView: NSView, NSTextFieldDelegate {
                 cursor: .resizeUpDown
             )
         }
-    }
-}
-
-private extension CGRect {
-    init(from: CGPoint, to: CGPoint) {
-        self.init(
-            x: min(from.x, to.x),
-            y: min(from.y, to.y),
-            width: abs(to.x - from.x),
-            height: abs(to.y - from.y)
-        )
     }
 }

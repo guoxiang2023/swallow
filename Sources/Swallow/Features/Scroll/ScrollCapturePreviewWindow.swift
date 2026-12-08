@@ -1,19 +1,19 @@
 import AppKit
 
 @MainActor
-final class LongShotPreviewWindow: NSWindowController, NSWindowDelegate {
-    private static var active: [LongShotPreviewWindow] = []
-    private let previewView: LongShotPreviewView
+final class ScrollCapturePreviewWindow: NSWindowController, NSWindowDelegate {
+    private static var active: [ScrollCapturePreviewWindow] = []
+    private let previewView: ScrollCapturePreviewView
 
-    static func show(shot: LongShot) {
-        let controller = LongShotPreviewWindow(shot: shot)
+    static func show(shot: LongShot, exporter: ShotExporting = ShotExporter()) {
+        let controller = ScrollCapturePreviewWindow(shot: shot, exporter: exporter)
         active.append(controller)
         controller.showWindow(nil)
         NSApp.activate()
         controller.window?.makeKeyAndOrderFront(nil)
     }
 
-    init(shot: LongShot) {
+    init(shot: LongShot, exporter: ShotExporting = ShotExporter()) {
         let pointSize = shot.pointSize
         let contentWidth = min(920, max(520, pointSize.width))
         let contentHeight = min(760, max(420, pointSize.height * contentWidth / max(1, pointSize.width)))
@@ -27,7 +27,7 @@ final class LongShotPreviewWindow: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.minSize = CGSize(width: 520, height: 360)
         window.collectionBehavior = [.fullScreenAuxiliary]
-        previewView = LongShotPreviewView(shot: shot)
+        previewView = ScrollCapturePreviewView(shot: shot, exporter: exporter)
         window.contentView = previewView
         super.init(window: window)
         window.delegate = self
@@ -50,8 +50,9 @@ final class LongShotPreviewWindow: NSWindowController, NSWindowDelegate {
 }
 
 @MainActor
-final class LongShotPreviewView: NSView {
+final class ScrollCapturePreviewView: NSView {
     private let shot: LongShot
+    private let exporter: ShotExporting
     private lazy var shotObject = Shot(image: shot.image, pointSize: shot.pointSize)
     private let scrollView = NSScrollView(frame: .zero)
     private let documentView = FlippedDocumentView(frame: .zero)
@@ -69,8 +70,9 @@ final class LongShotPreviewView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(shot: LongShot) {
+    init(shot: LongShot, exporter: ShotExporting = ShotExporter()) {
         self.shot = shot
+        self.exporter = exporter
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
@@ -170,12 +172,12 @@ final class LongShotPreviewView: NSView {
     }
 
     @objc private func copyShot() {
-        ImageOutput.copyToPasteboard(shotObject)
+        exporter.copyToPasteboard(shotObject)
         showStatus("已复制到剪贴板", color: NSColor(srgbRed: 0.12, green: 0.62, blue: 0.32, alpha: 1))
     }
 
     @objc private func saveShot() {
-        if let url = ImageOutput.save(shotObject) {
+        if let url = exporter.save(shotObject) {
             showStatus("已保存到 Pictures/Swallow/\(url.lastPathComponent)", color: NSColor(srgbRed: 0.12, green: 0.62, blue: 0.32, alpha: 1))
         } else {
             showStatus("保存失败", color: NSColor.systemRed)

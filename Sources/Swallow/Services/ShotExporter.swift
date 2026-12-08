@@ -1,34 +1,24 @@
 import AppKit
 
-final class Shot {
-    let image: CGImage
-    let pointSize: CGSize
-    let pngData: Data?
-    let nsImage: NSImage
-
-    init(image: CGImage, pointSize: CGSize) {
-        self.image = image
-        self.pointSize = pointSize
-
-        let rep = NSBitmapImageRep(cgImage: image)
-        rep.size = pointSize
-        self.pngData = rep.representation(using: .png, properties: [:])
-
-        let nsImage = NSImage(size: pointSize)
-        nsImage.addRepresentation(rep)
-        self.nsImage = nsImage
-    }
+/// Copies or persists a completed screenshot.
+@MainActor
+protocol ShotExporting {
+    func copyToPasteboard(_ shot: Shot)
+    @discardableResult func save(_ shot: Shot) -> URL?
+    func folderURL() -> URL
+    func openFolder()
 }
 
-enum ImageOutput {
-    static func folderURL() -> URL {
+struct ShotExporter: ShotExporting {
+    nonisolated init() {}
+
+    func folderURL() -> URL {
         let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
         return pictures.appendingPathComponent("Swallow", isDirectory: true)
     }
 
-    @MainActor
-    static func copyToPasteboard(_ shot: Shot) {
+    func copyToPasteboard(_ shot: Shot) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         if let png = shot.pngData {
@@ -39,9 +29,8 @@ enum ImageOutput {
         }
     }
 
-    @MainActor
     @discardableResult
-    static func save(_ shot: Shot) -> URL? {
+    func save(_ shot: Shot) -> URL? {
         guard let data = shot.pngData else { return nil }
         let directory = folderURL()
         do {
@@ -68,8 +57,7 @@ enum ImageOutput {
         }
     }
 
-    @MainActor
-    static func openFolder() {
+    func openFolder() {
         let url = folderURL()
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         NSWorkspace.shared.open(url)

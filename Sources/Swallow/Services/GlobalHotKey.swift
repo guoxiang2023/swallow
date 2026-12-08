@@ -1,7 +1,7 @@
 import Carbon.HIToolbox
 import Foundation
 
-final class HotKey {
+final class GlobalHotKey {
     private var hotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
     private var handler: (@MainActor () -> Void)?
@@ -25,7 +25,7 @@ final class HotKey {
             GetApplicationEventTarget(),
             { _, _, data in
                 guard let data else { return noErr }
-                let instance = Unmanaged<HotKey>.fromOpaque(data).takeUnretainedValue()
+                let instance = Unmanaged<GlobalHotKey>.fromOpaque(data).takeUnretainedValue()
                 DispatchQueue.main.async {
                     let handler = instance.handler
                     Task { @MainActor in handler?() }

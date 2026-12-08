@@ -55,7 +55,7 @@ enum SelfTest {
                 backing: .buffered,
                 defer: false
             )
-            let container = OverlayContentView(
+            let container = CaptureOverlayContentView(
                 frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
                 baseImage: base,
                 screen: screen
@@ -87,7 +87,7 @@ enum SelfTest {
                 backing: .buffered,
                 defer: false
             )
-            let idleContainer = OverlayContentView(
+            let idleContainer = CaptureOverlayContentView(
                 frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
                 baseImage: base,
                 screen: screen
@@ -101,7 +101,7 @@ enum SelfTest {
                 backing: .buffered,
                 defer: false
             )
-            let selectContainer = OverlayContentView(
+            let selectContainer = CaptureOverlayContentView(
                 frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
                 baseImage: base,
                 screen: screen
@@ -125,7 +125,7 @@ enum SelfTest {
             pointSize: CGSize(width: 450, height: 1500),
             warning: nil
         )
-        let preview = LongShotPreviewView(shot: shot)
+        let preview = ScrollCapturePreviewView(shot: shot)
         preview.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
         preview.layoutSubtreeIfNeeded()
         snapshot(view: preview, path: "/tmp/swallow-selftest-longpreview.png")
@@ -135,7 +135,7 @@ enum SelfTest {
             pointSize: CGSize(width: 450, height: 1500),
             warning: "部分内容因滚动过快未拼接"
         )
-        let warningPreview = LongShotPreviewView(shot: warningShot)
+        let warningPreview = ScrollCapturePreviewView(shot: warningShot)
         warningPreview.frame = CGRect(x: 0, y: 0, width: 900, height: 700)
         warningPreview.layoutSubtreeIfNeeded()
         snapshot(view: warningPreview, path: "/tmp/swallow-selftest-longpreview-warning.png")
@@ -198,7 +198,7 @@ enum SelfTest {
     @MainActor
     static func runCaptureTest() {
         try? FileManager.default.removeItem(at: Self.captureTestLog)
-        guard ScreenPermission.isGranted else {
+        guard ScreenPermissionService().isGranted else {
             captureLog("capture-test: screenRecording=false")
             return
         }
@@ -211,7 +211,7 @@ enum SelfTest {
         var finished = false
         Task {
             do {
-                images = try await ScreenCapture.capture(displayIDs: ids)
+                images = try await ScreenCaptureService().capture(displayIDs: ids)
             } catch {
                 failure = error.localizedDescription
             }
@@ -241,12 +241,12 @@ enum SelfTest {
     static func runDiagnostics() {
         _ = NSApplication.shared
         print("bundle=\(Bundle.main.bundleURL.path)")
-        print("screenRecording=\(ScreenPermission.isGranted)")
+        print("screenRecording=\(ScreenPermissionService().isGranted)")
         for screen in NSScreen.screens {
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
             print("screen id=\(id) frame=\(screen.frame) scale=\(screen.backingScaleFactor)")
         }
-        let hotKey = HotKey()
+        let hotKey = GlobalHotKey()
         let combinations: [(String, UInt32, UInt32)] = [
             ("⌥⌘A", UInt32(kVK_ANSI_A), UInt32(cmdKey | optionKey)),
             ("⌃⌘A", UInt32(kVK_ANSI_A), UInt32(cmdKey | controlKey)),
@@ -272,7 +272,7 @@ enum SelfTest {
         }
         var result: String?
         var finished = false
-        OCRService.recognize(in: image) { text in
+        OCRService().recognize(in: image) { text in
             result = text
             finished = true
         }
@@ -583,5 +583,3 @@ extension SelfTest {
         return ok ? pixels : nil
     }
 }
-
-

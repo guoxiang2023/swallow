@@ -1,7 +1,12 @@
 import AppKit
 import ScreenCaptureKit
 
-enum CaptureError: LocalizedError {
+/// Produces frozen screen images for the requested displays.
+protocol ScreenCapturing {
+    func capture(displayIDs: [CGDirectDisplayID]) async throws -> [CGDirectDisplayID: CGImage]
+}
+
+enum ScreenCaptureError: LocalizedError {
     case noPermission
     case noDisplays
 
@@ -15,9 +20,15 @@ enum CaptureError: LocalizedError {
     }
 }
 
-enum ScreenCapture {
-    static func capture(displayIDs: [CGDirectDisplayID]) async throws -> [CGDirectDisplayID: CGImage] {
-        guard ScreenPermission.isGranted else { throw CaptureError.noPermission }
+struct ScreenCaptureService: ScreenCapturing {
+    private let permission: ScreenPermissionProviding
+
+    init(permission: ScreenPermissionProviding = ScreenPermissionService()) {
+        self.permission = permission
+    }
+
+    func capture(displayIDs: [CGDirectDisplayID]) async throws -> [CGDirectDisplayID: CGImage] {
+        guard permission.isGranted else { throw ScreenCaptureError.noPermission }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         var images: [CGDirectDisplayID: CGImage] = [:]
 
@@ -50,7 +61,7 @@ enum ScreenCapture {
             }
         }
 
-        guard !images.isEmpty else { throw CaptureError.noDisplays }
+        guard !images.isEmpty else { throw ScreenCaptureError.noDisplays }
         return images
     }
 }

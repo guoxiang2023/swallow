@@ -4,7 +4,7 @@ import AppKit
 /// Keeping the pixels in a CALayer means selection/drag redraws only the
 /// transparent canvas above it, instead of re-drawing a full 5K screenshot
 /// on every mouse event.
-final class ScreenshotBackgroundView: NSView {
+final class CaptureBackgroundView: NSView {
     init(frame: NSRect, image: CGImage, screen: NSScreen) {
         super.init(frame: frame)
         wantsLayer = true
@@ -25,13 +25,25 @@ final class ScreenshotBackgroundView: NSView {
     }
 }
 
-final class OverlayContentView: NSView {
-    let backgroundView: ScreenshotBackgroundView
-    let canvas: OverlayView
+final class CaptureOverlayContentView: NSView {
+    let backgroundView: CaptureBackgroundView
+    let canvas: CaptureOverlayView
 
-    init(frame: NSRect, baseImage: CGImage, screen: NSScreen) {
-        backgroundView = ScreenshotBackgroundView(frame: frame, image: baseImage, screen: screen)
-        canvas = OverlayView(frame: frame, baseImage: baseImage, screen: screen)
+    init(
+        frame: NSRect,
+        baseImage: CGImage,
+        screen: NSScreen,
+        exporter: ShotExporting = ShotExporter(),
+        textRecognizer: TextRecognizing = OCRService()
+    ) {
+        backgroundView = CaptureBackgroundView(frame: frame, image: baseImage, screen: screen)
+        canvas = CaptureOverlayView(
+            frame: frame,
+            baseImage: baseImage,
+            screen: screen,
+            exporter: exporter,
+            textRecognizer: textRecognizer
+        )
         super.init(frame: frame)
         addSubview(backgroundView)
         addSubview(canvas)

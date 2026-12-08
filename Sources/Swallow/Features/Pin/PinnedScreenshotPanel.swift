@@ -1,11 +1,16 @@
 import AppKit
 
 @MainActor
-enum PinPanels {
-    private static var panels: [PinPanel] = []
+enum PinnedScreenshotPanels {
+    private static var panels: [PinnedScreenshotPanel] = []
 
-    static func show(shot: Shot, near globalRect: CGRect, screen: NSScreen) {
-        let panel = PinPanel(shot: shot, near: globalRect, screen: screen)
+    static func show(
+        shot: Shot,
+        near globalRect: CGRect,
+        screen: NSScreen,
+        exporter: ShotExporting = ShotExporter()
+    ) {
+        let panel = PinnedScreenshotPanel(shot: shot, near: globalRect, screen: screen, exporter: exporter)
         panels.append(panel)
         panel.onClose = { [weak panel] in
             guard let panel else { return }
@@ -15,10 +20,10 @@ enum PinPanels {
     }
 }
 
-final class PinPanel: NSPanel {
+final class PinnedScreenshotPanel: NSPanel {
     var onClose: (@MainActor () -> Void)?
 
-    init(shot: Shot, near globalRect: CGRect, screen: NSScreen) {
+    init(shot: Shot, near globalRect: CGRect, screen: NSScreen, exporter: ShotExporting) {
         let visible = screen.visibleFrame
         let maxWidth = visible.width * 0.6
         let maxHeight = visible.height * 0.6
@@ -50,7 +55,7 @@ final class PinPanel: NSPanel {
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        let pinView = PinView(shot: shot, frame: CGRect(origin: .zero, size: size))
+        let pinView = PinnedScreenshotView(shot: shot, exporter: exporter, frame: CGRect(origin: .zero, size: size))
         pinView.onClose = { [weak self] in self?.close() }
         contentView = pinView
     }
@@ -64,14 +69,16 @@ final class PinPanel: NSPanel {
     }
 }
 
-final class PinView: NSView {
+final class PinnedScreenshotView: NSView {
     var onClose: (@MainActor () -> Void)?
     private let shot: Shot
+    private let exporter: ShotExporting
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint?
 
-    init(shot: Shot, frame: NSRect) {
+    init(shot: Shot, exporter: ShotExporting, frame: NSRect) {
         self.shot = shot
+        self.exporter = exporter
         super.init(frame: frame)
         wantsLayer = true
     }
@@ -141,11 +148,11 @@ final class PinView: NSView {
     }
 
     @objc private func copyImage() {
-        ImageOutput.copyToPasteboard(shot)
+        exporter.copyToPasteboard(shot)
     }
 
     @objc private func saveImage() {
-        _ = ImageOutput.save(shot)
+        _ = exporter.save(shot)
     }
 
     @objc private func closePanel() {

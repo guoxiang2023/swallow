@@ -1,7 +1,7 @@
 import AppKit
 
-final class OverlayWindow: NSWindow {
-    var canvasView: OverlayView?
+final class CaptureOverlayWindow: NSWindow {
+    var canvasView: CaptureOverlayView?
 
     init(screen: NSScreen) {
         super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -21,7 +21,7 @@ final class OverlayWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
-    var overlayView: OverlayView? {
+    var overlayView: CaptureOverlayView? {
         canvasView
     }
 }
