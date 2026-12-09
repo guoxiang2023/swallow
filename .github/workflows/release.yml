@@ -16,24 +16,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build universal app
-        run: ./build.sh release
+      - name: Build and package
+        run: ./package.sh
 
-      - name: Package
+      - name: Read version and verify
         run: |
           set -euo pipefail
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/Swallow.app/Contents/Info.plist)
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
-          mkdir -p dist/release
-          ARCHIVE="dist/release/Swallow-${VERSION}-macos-universal.zip"
-          ditto -c -k --sequesterRsrc --keepParent dist/Swallow.app "$ARCHIVE"
-          cd dist/release
-          shasum -a 256 "$(basename "$ARCHIVE")" > SHA256SUMS.txt
-          echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
-
-      - name: Verify
-        run: |
-          set -euo pipefail
           lipo -info dist/Swallow.app/Contents/MacOS/Swallow
           codesign --verify --deep --strict --verbose=2 dist/Swallow.app
           cat dist/release/SHA256SUMS.txt
@@ -44,9 +34,7 @@ jobs:
           tag_name: v${{ env.VERSION }}
           name: Swallow ${{ env.VERSION }}
           body_path: .github/RELEASE_NOTES.md
-          files: |
-            ${{ env.ARCHIVE }}
-            dist/release/SHA256SUMS.txt
+          files: dist/release/*
           fail_on_unmatched_files: true
           draft: false
           prerelease: false

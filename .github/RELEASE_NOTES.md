@@ -17,10 +17,19 @@ Swallow 是一个轻量的 macOS 截图与录屏小工具，使用原生 Swift/A
 - 修复录制被系统提前结束时保存超时
 - 增加实际录屏面板布局诊断
 
+## 下载哪个安装包
+
+- **Apple Silicon（M1/M2/M3/M4）**：`Swallow-1.0.0-macos-arm64.dmg`
+- **Intel Mac**：`Swallow-1.0.0-macos-x86_64.dmg`
+- **不确定或希望一个包通用**：`Swallow-1.0.0-macos-universal.dmg`
+- 需要直接解压 App：`Swallow-1.0.0-macos-universal.zip`
+
+通用包同时包含 `arm64` 与 `x86_64`，在任何受支持的 Mac 上都能运行；按芯片拆分的 DMG 体积更小。
+
 ## 安装
 
-1. 下载 `Swallow-1.0.0-macos-universal.zip`
-2. 解压后把 `Swallow.app` 拖到 `/Applications`
+1. 下载对应芯片的 DMG，双击打开
+2. 把 `Swallow.app` 拖到 `Applications` 文件夹
 3. 首次启动若提示无法验证开发者，右键选择「打开」；或在终端执行：
 
    ```bash
