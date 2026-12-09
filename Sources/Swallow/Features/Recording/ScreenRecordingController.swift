@@ -149,27 +149,29 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
         let generation = startGeneration
         let screen = view.screen
         var effectiveAudio = audio
-        view.setBusy(true)
+
+        // The microphone permission prompt is a system window. The selection
+        // overlay sits at screen-saver level and can cover that prompt, making
+        // the app look frozen. Close the overlay before asking for access so
+        // the prompt is visible and responsive.
+        closeSelectionWindows(reactivate: false)
+        NSApp.activate(ignoringOtherApps: true)
 
         Task { @MainActor in
             defer { self.isStarting = false }
 
+            var microphoneDenied = false
             if effectiveAudio.microphone {
                 let granted = await self.microphone.request()
                 if !granted {
                     effectiveAudio.microphone = false
+                    microphoneDenied = true
                     self.audioOptions.microphone = false
                     self.saveAudioOptions()
-                    view.setMicrophoneEnabled(false)
-                    view.showToast(
-                        effectiveAudio.systemAudio
-                            ? "麦克风未授权，将只录制系统声音"
-                            : "麦克风未授权，视频将没有声音"
-                    )
                 }
             }
 
-            guard generation == self.startGeneration, !self.windows.isEmpty else { return }
+            guard generation == self.startGeneration else { return }
 
             let request = RecordingRequest(
                 displayID: displayID,
@@ -177,14 +179,11 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
                 outputURL: self.exporter.makeOutputURL(),
                 audio: effectiveAudio
             )
-            view.showToast("正在开始录制…")
 
             do {
                 try await recorder.start(request)
 
-                // The selection can be cancelled while the permission prompt is
-                // open. A recording started for a cancelled selection is removed.
-                guard generation == self.startGeneration, !self.windows.isEmpty else {
+                guard generation == self.startGeneration else {
                     if let result = try? await recorder.stop() {
                         try? FileManager.default.removeItem(at: result.url)
                     }
@@ -192,19 +191,21 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
                     return
                 }
 
-                self.closeSelectionWindows(reactivate: false)
                 self.isStopping = false
                 self.hud.showRecording(startedAt: Date(), audio: effectiveAudio, on: screen)
                 self.onRecordingStateChanged?(true)
                 self.previousApp?.activate(options: [])
                 self.previousApp = nil
-            } catch {
-                guard generation == self.startGeneration, !self.windows.isEmpty else {
-                    view.setBusy(false)
-                    return
+
+                if microphoneDenied {
+                    self.showMessage(
+                        "麦克风未开启",
+                        effectiveAudio.systemAudio
+                            ? "本次录制只包含系统声音。可在系统设置 > 隐私与安全性 > 麦克风中允许 Swallow，然后重新录制。"
+                            : "本次录制没有声音。可在系统设置 > 隐私与安全性 > 麦克风中允许 Swallow，然后重新录制。"
+                    )
                 }
-                view.setBusy(false)
-                self.closeSelectionWindows(reactivate: true)
+            } catch {
                 if !self.permission.isGranted {
                     self.permission.request()
                     self.onPermissionRequired?()

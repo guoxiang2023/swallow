@@ -42,9 +42,15 @@ final class RecordingHUDView: NSView {
     }
 
     var preferredSize: NSSize {
-        stack.layoutSubtreeIfNeeded()
-        let size = stack.fittingSize
-        return NSSize(width: ceil(max(196, size.width + 22)), height: 44)
+        // Do not use stack.fittingSize here: the stack is constrained to the
+        // HUD's current width, so fittingSize can report that width and clip
+        // the trailing stop button. Sum the visible arranged subviews instead.
+        let visible = stack.arrangedSubviews.filter { !$0.isHidden }
+        let contentWidth = visible.reduce(CGFloat.zero) { width, view in
+            width + max(0, view.fittingSize.width)
+        }
+        let spacing = CGFloat(max(0, visible.count - 1)) * stack.spacing
+        return NSSize(width: ceil(max(196, contentWidth + spacing + 22)), height: 44)
     }
 
     func setRecording(startedAt: Date, audio: RecordingAudioOptions) {
@@ -174,6 +180,7 @@ final class RecordingHUDView: NSView {
         audioStack.orientation = .horizontal
         audioStack.alignment = .centerY
         audioStack.spacing = 5
+        audioStack.detachesHiddenViews = true
         audioStack.addArrangedSubview(systemAudioIcon)
         audioStack.addArrangedSubview(microphoneIcon)
 
