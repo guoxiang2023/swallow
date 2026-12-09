@@ -37,6 +37,10 @@ enum SwallowMain {
             SelfTest.runRecordingTest()
             exit(0)
         }
+        if arguments.contains("--unexpectedrecordtest") {
+            SelfTest.runUnexpectedRecordingTest()
+            exit(0)
+        }
 
         let app = NSApplication.shared
         let delegate = AppDelegate()

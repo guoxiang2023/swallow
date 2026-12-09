@@ -223,6 +223,95 @@ enum SelfTest {
         snapshot(view: completedHUD, path: "/tmp/swallow-selftest-recording-hud-completed.png")
     }
 
+    /// Live ScreenCaptureKit exercise of a recording that ends outside stop().
+    @MainActor
+    static func runUnexpectedRecordingTest() {
+        _ = NSApplication.shared
+        print("unexpectedtest: screenRecording=\(ScreenPermissionService().isGranted)")
+        guard ScreenPermissionService().isGranted else { return }
+
+        guard #available(macOS 15.0, *) else {
+            print("unexpectedtest: requires macOS 15")
+            return
+        }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first,
+              let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else {
+            print("unexpectedtest: no display")
+            return
+        }
+
+        let pointSize = screen.frame.size
+        let width = min(640, pointSize.width - 40)
+        let height = min(360, pointSize.height - 40)
+        let rect = CGRect(
+            x: (pointSize.width - width) / 2,
+            y: (pointSize.height - height) / 2,
+            width: width,
+            height: height
+        )
+        let url = URL(fileURLWithPath: "/tmp/swallow-unexpectedtest.mp4")
+        try? FileManager.default.removeItem(at: url)
+
+        let recorder = ScreenRecordingService()
+        var finished = false
+        var result: RecordingResult?
+        var failure: Error?
+
+        recorder.onUnexpectedStop = { unexpectedResult, unexpectedError in
+            result = unexpectedResult
+            failure = unexpectedError
+            finished = true
+        }
+
+        Task { @MainActor in
+            do {
+                let request = RecordingRequest(
+                    displayID: displayID,
+                    sourceRect: rect,
+                    outputURL: url,
+                    audio: RecordingAudioOptions(systemAudio: true, microphone: false)
+                )
+                try await recorder.start(request)
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                print("unexpectedtest: removing recording output without stop()")
+                recorder.removeRecordingOutputForDiagnostics()
+            } catch {
+                failure = error
+                finished = true
+            }
+        }
+
+        let deadline = Date().addingTimeInterval(35)
+        while !finished && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        guard finished else {
+            print("unexpectedtest: timed out")
+            return
+        }
+        if let result {
+            let asset = AVURLAsset(url: result.url)
+            Task { @MainActor in
+                do {
+                    let duration = try await asset.load(.duration)
+                    let videoTracks = try await asset.loadTracks(withMediaType: .video)
+                    let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+                    print("unexpectedtest: url=\(result.url.path) seconds=\(String(format: "%.1f", CMTimeGetSeconds(duration))) videoTracks=\(videoTracks.count) audioTracks=\(audioTracks.count)")
+                } catch {
+                    print("unexpectedtest: probe failed: \(error.localizedDescription)")
+                }
+                exit(0)
+            }
+            let probeDeadline = Date().addingTimeInterval(15)
+            while Date() < probeDeadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+        } else {
+            print("unexpectedtest: no result: \(failure?.localizedDescription ?? "unknown")")
+        }
+    }
+
     /// Live ScreenCaptureKit exercise. Requires Screen & System Audio Recording.
     @MainActor
     static func runRecordingTest() {

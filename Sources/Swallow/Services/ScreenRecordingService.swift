@@ -143,6 +143,7 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
 
         hasStarted = true
         stopping = false
+        NSLog("Swallow recording started")
     }
 
     func stop() async throws -> RecordingResult {
@@ -153,6 +154,7 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
             throw RecordingError.notRecording
         }
         stopping = true
+        NSLog("Swallow recording stop requested")
 
         let duration = Self.seconds(from: output.recordedDuration)
         let url = outputURL
@@ -173,6 +175,7 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
             finishSucceeded = true
         } catch {
             finishFailure = error
+            NSLog("Swallow recording finish failed or timed out")
         }
 
         let pending = pendingOutputFailure
@@ -248,6 +251,43 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         }
     }
 
+    /// The system can end the recording output without the app calling stop()
+    /// (for example from the system recording indicator). The movie is already
+    /// finalized in that case; publish it instead of leaving the HUD recording.
+    private func handleUnexpectedFinish() {
+        guard hasStarted, !stopping else { return }
+        stopping = true
+
+        let duration = Self.seconds(from: recordingOutput?.recordedDuration ?? .invalid)
+        let url = outputURL
+        let stream = self.stream
+        NSLog("Swallow recording output finished outside stop(); saving")
+
+        Task { @MainActor [weak self] in
+            if let stream {
+                try? await stream.stopCapture()
+            }
+            guard let self else { return }
+            let result = self.makeResult(url: url, duration: duration)
+            self.cleanup()
+            self.onUnexpectedStop?(result, RecordingError.recordingEnded)
+        }
+    }
+
+    /// Diagnostic-only: remove the recording output without arming the normal
+    /// finish waiter, to exercise the unexpected-recording-finish path.
+    func stopStreamForDiagnostics() async {
+        guard let stream else { return }
+        try? await stream.stopCapture()
+    }
+
+    /// Diagnostic-only: remove the recording output while the stream is still
+    /// running, matching a system-initiated recording stop.
+    func removeRecordingOutputForDiagnostics() {
+        guard let stream, let recordingOutput else { return }
+        try? stream.removeRecordingOutput(recordingOutput)
+    }
+
     private static func seconds(from time: CMTime) -> TimeInterval {
         let seconds = CMTimeGetSeconds(time)
         return seconds.isFinite ? max(0, seconds) : 0
@@ -286,7 +326,13 @@ extension ScreenRecordingService: SCRecordingOutputDelegate {
 
     nonisolated func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
         Task { @MainActor [weak self] in
-            self?.resolveFinish(.success(()))
+            guard let self else { return }
+            NSLog("Swallow recording output finished")
+            if self.finishWaiter != nil {
+                self.resolveFinish(.success(()))
+            } else if self.hasStarted, !self.stopping {
+                self.handleUnexpectedFinish()
+            }
         }
     }
 }

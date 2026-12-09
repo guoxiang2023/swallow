@@ -39,6 +39,7 @@ enum RecordingError: LocalizedError {
     case stopFailed(String)
     case finishTimeout
     case outputMissing
+    case recordingEnded
 
     var errorDescription: String? {
         switch self {
@@ -62,6 +63,8 @@ enum RecordingError: LocalizedError {
             return "等待录制文件保存超时。文件可能仍在写入，请稍后查看录制文件夹。"
         case .outputMissing:
             return "录制文件没有生成或内容为空。"
+        case .recordingEnded:
+            return "录制已由系统结束。"
         }
     }
 }

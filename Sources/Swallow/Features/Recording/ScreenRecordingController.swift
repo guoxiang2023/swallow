@@ -238,6 +238,9 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
             hud.showCompleted(result)
         } catch {
             isStopping = false
+            if case RecordingError.notRecording = error {
+                return
+            }
             onRecordingStateChanged?(false)
             hud.showFailure(error.localizedDescription)
             showMessage("录制已结束，但保存失败", error.localizedDescription)
