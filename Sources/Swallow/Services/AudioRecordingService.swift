@@ -95,6 +95,51 @@ final class AudioRecordingService: NSObject, AudioRecordingProviding {
         return RecordingResult(url: outputURL, duration: max(0, duration))
     }
 
+    /// One identity-checked teardown for both unexpected finish and encode
+    /// errors. Whichever callback arrives first wins; the other is ignored.
+    private func handleUnexpectedRecorderEnd(
+        _ recorder: AVAudioRecorder,
+        success: Bool,
+        error: Error?
+    ) {
+        guard self.recorder === recorder, active else { return }
+
+        let url = outputURL
+        let duration = recorder.currentTime
+
+        active = false
+        paused = false
+        levelTimer?.invalidate()
+        levelTimer = nil
+        self.recorder = nil
+        outputURL = nil
+        recorder.stop()
+        onLevel?(0)
+
+        let hasData: Bool = {
+            guard let url,
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let size = (attributes[.size] as? NSNumber)?.int64Value else {
+                return false
+            }
+            return size > 0
+        }()
+
+        if success, let url, hasData {
+            onUnexpectedStop?(
+                RecordingResult(url: url, duration: max(0, duration)),
+                RecordingError.recordingEnded
+            )
+            return
+        }
+
+        var detail = error?.localizedDescription ?? "录音被系统提前结束"
+        if let url, hasData {
+            detail += "。文件可能仍在：\(url.path)"
+        }
+        onUnexpectedStop?(nil, RecordingError.stopFailed(detail))
+    }
+
     private func startLevelTimer() {
         levelTimer?.invalidate()
         let timer = Timer(timeInterval: 0.05, target: self, selector: #selector(tickLevel), userInfo: nil, repeats: true)
@@ -114,42 +159,13 @@ final class AudioRecordingService: NSObject, AudioRecordingProviding {
 extension AudioRecordingService: AVAudioRecorderDelegate {
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            // Ignore a stale recorder and the normal stop() callback, which
-            // clears active before calling recorder.stop().
-            guard self.recorder === recorder, self.active else { return }
+            self?.handleUnexpectedRecorderEnd(recorder, success: flag, error: nil)
+        }
+    }
 
-            let url = self.outputURL
-            let duration = recorder.currentTime
-            let hasData: Bool = {
-                guard let url,
-                      let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                      let size = (attributes[.size] as? NSNumber)?.int64Value else {
-                    return false
-                }
-                return size > 0
-            }()
-
-            self.active = false
-            self.paused = false
-            self.levelTimer?.invalidate()
-            self.levelTimer = nil
-            self.recorder = nil
-            self.outputURL = nil
-            self.onLevel?(0)
-
-            if flag, let url, hasData {
-                self.onUnexpectedStop?(
-                    RecordingResult(url: url, duration: max(0, duration)),
-                    RecordingError.recordingEnded
-                )
-            } else {
-                var detail = "录音被系统提前结束"
-                if let url, hasData {
-                    detail += "。文件可能仍在：\(url.path)"
-                }
-                self.onUnexpectedStop?(nil, RecordingError.stopFailed(detail))
-            }
+    nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        Task { @MainActor [weak self] in
+            self?.handleUnexpectedRecorderEnd(recorder, success: false, error: error)
         }
     }
 }
