@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Darwin
 import Carbon.HIToolbox
 
 enum SelfTest {
@@ -240,6 +241,53 @@ enum SelfTest {
                 RunLoop.main.run(until: Date().addingTimeInterval(0.02))
             }
         }
+        var failures: [String] = []
+
+        func inspect(_ name: String, snapshotPath: String, requireStop: Bool = true) {
+            pump(0.12)
+            view.layoutSubtreeIfNeeded()
+            let panelSize = panel.frame.size
+            let contentSize = view.frame.size
+            let stopFrame = view.diagnosticStopButtonFrame
+            let trailingInset = view.bounds.maxX - stopFrame.maxX
+            print(
+                "hudpaneltest: \(name) panel=\(panelSize.width)x\(panelSize.height) "
+                    + "content=\(contentSize.width)x\(contentSize.height) "
+                    + "stop=\(stopFrame.origin.x),\(stopFrame.origin.y) "
+                    + "\(stopFrame.width)x\(stopFrame.height) "
+                    + "trailingInset=\(String(format: "%.1f", trailingInset))"
+            )
+            if panelSize.width != contentSize.width {
+                failures.append("\(name): panel/content width mismatch")
+            }
+            if requireStop {
+                if stopFrame.maxX > view.bounds.maxX - 9 {
+                    failures.append("\(name): stop button is too close to the trailing edge")
+                }
+                if stopFrame.height > 30.5 || stopFrame.width > 30.5 {
+                    failures.append("\(name): stop button is stretched")
+                }
+            }
+            snapshot(view: view, window: panel, path: snapshotPath)
+        }
+
+        // First recording: the exact state that was clipped before.
+        hud.showRecording(
+            startedAt: Date().addingTimeInterval(-12),
+            audio: RecordingAudioOptions(systemAudio: true, microphone: true),
+            on: screen
+        )
+        inspect(
+            "first",
+            snapshotPath: "/tmp/swallow-selftest-hud-panel-first.png"
+        )
+
+        hud.setPaused(true)
+        inspect(
+            "paused",
+            snapshotPath: "/tmp/swallow-selftest-hud-panel-paused.png"
+        )
+        hud.setPaused(false)
 
         hud.showCompleted(
             RecordingResult(
@@ -247,49 +295,200 @@ enum SelfTest {
                 duration: 32
             )
         )
-        pump(0.1)
-        view.layoutSubtreeIfNeeded()
-        let completedSize = panel.frame.size
-        snapshot(
-            view: view,
-            window: panel,
-            path: "/tmp/swallow-selftest-hud-panel-completed.png"
+        inspect(
+            "completed",
+            snapshotPath: "/tmp/swallow-selftest-hud-panel-completed.png",
+            requireStop: false
         )
 
-        // Reproduce the state transition that previously left the panel too
-        // narrow when the stop button was unhidden again.
+        // Reproduce the completed -> recording transition from a previous run.
         hud.showRecording(
             startedAt: Date().addingTimeInterval(-12),
             audio: RecordingAudioOptions(systemAudio: true, microphone: true),
             on: screen
         )
-        pump(0.1)
-        view.layoutSubtreeIfNeeded()
-
-        let panelSize = panel.frame.size
-        let contentSize = view.frame.size
-        let stopFrame = view.diagnosticStopButtonFrame
-        let trailingInset = view.bounds.maxX - stopFrame.maxX
-        print(
-            "hudpaneltest: completed=\(completedSize.width)x\(completedSize.height) "
-                + "recording=\(panelSize.width)x\(panelSize.height) "
-                + "content=\(contentSize.width)x\(contentSize.height) "
-                + "stop=\(stopFrame.origin.x),\(stopFrame.origin.y) "
-                + "\(stopFrame.width)x\(stopFrame.height) "
-                + "trailingInset=\(String(format: "%.1f", trailingInset))"
+        inspect(
+            "recording-after-completed",
+            snapshotPath: "/tmp/swallow-selftest-hud-panel-recording.png"
         )
 
-        snapshot(
-            view: view,
-            window: panel,
-            path: "/tmp/swallow-selftest-hud-panel-recording.png"
+        hud.showAudioRecording(startedAt: Date().addingTimeInterval(-12), on: screen)
+        for index in 0..<44 {
+            hud.updateAudioLevel(Float((index % 11) + 1) / 12)
+        }
+        inspect(
+            "audio",
+            snapshotPath: "/tmp/swallow-selftest-hud-panel-audio.png"
+        )
+        hud.setPaused(true)
+        inspect(
+            "audio-paused",
+            snapshotPath: "/tmp/swallow-selftest-hud-panel-audio-paused.png"
         )
         hud.hide()
 
-        if panelSize.width != contentSize.width || trailingInset < 9 {
-            print("hudpaneltest: FAIL")
-        } else {
+        if failures.isEmpty {
             print("hudpaneltest: PASS")
+        } else {
+            for failure in failures {
+                print("hudpaneltest: FAIL \(failure)")
+            }
+        }
+    }
+
+    @MainActor
+    static func runAudioTest() {
+        _ = NSApplication.shared
+        let permission = MicrophonePermissionService()
+        print("audiotest: microphone=\(permission.status)")
+        guard permission.status == .authorized else {
+            print("audiotest: skipped (microphone not authorized)")
+            return
+        }
+
+        let url = URL(fileURLWithPath: "/tmp/swallow-audio-test.m4a")
+        try? FileManager.default.removeItem(at: url)
+        let service = AudioRecordingService()
+        var levels: [Float] = []
+        service.onLevel = { level in levels.append(level) }
+        var finished = false
+
+        Task { @MainActor in
+            defer { finished = true }
+            do {
+                try await service.start(AudioRecordingRequest(outputURL: url))
+                try await Task.sleep(nanoseconds: 1_200_000_000)
+                try await service.pause()
+                try await Task.sleep(nanoseconds: 500_000_000)
+                try await service.resume()
+                try await Task.sleep(nanoseconds: 700_000_000)
+                let result = try await service.stop()
+                let attributes = try? FileManager.default.attributesOfItem(atPath: result.url.path)
+                let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+                print(
+                    "audiotest: url=\(result.url.path) "
+                        + "duration=\(String(format: "%.1f", result.duration)) "
+                        + "bytes=\(size) levels=\(levels.count) "
+                        + "peak=\(String(format: "%.2f", levels.max() ?? 0))"
+                )
+            } catch {
+                print("audiotest: failed: \(error.localizedDescription)")
+            }
+        }
+
+        let deadline = Date().addingTimeInterval(10)
+        while !finished, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        if !finished {
+            print("audiotest: timed out")
+        }
+    }
+
+    @MainActor
+    static func runMergeTest() {
+        _ = NSApplication.shared
+        let directory = URL(fileURLWithPath: "/tmp/swallow-merge-test", isDirectory: true)
+        try? FileManager.default.removeItem(at: directory)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            print("mergetest: setup failed: \(error.localizedDescription)")
+            return
+        }
+        let first = directory.appendingPathComponent("part-1.mp4")
+        let second = directory.appendingPathComponent("part-2.mp4")
+        let output = directory.appendingPathComponent("merged.mp4")
+        var finished = false
+
+        Task {
+            defer { finished = true }
+            do {
+                try await makeTestVideo(at: first, shade: 0x20)
+                try await makeTestVideo(at: second, shade: 0xA0)
+                let duration = try await RecordingFileMerger.merge([first, second], to: output)
+                let asset = AVURLAsset(url: output)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let attributes = try? FileManager.default.attributesOfItem(atPath: output.path)
+                let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+                print(
+                    "mergetest: duration=\(String(format: "%.2f", duration)) "
+                        + "videoTracks=\(tracks.count) bytes=\(size) output=\(output.path)"
+                )
+            } catch {
+                print("mergetest: failed: \(error.localizedDescription)")
+            }
+        }
+
+        let deadline = Date().addingTimeInterval(30)
+        while !finished, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        if !finished {
+            print("mergetest: timed out")
+        }
+    }
+
+    private static func makeTestVideo(at url: URL, shade: UInt8) async throws {
+        try? FileManager.default.removeItem(at: url)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let width = 160
+        let height = 120
+        let settings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height
+        ]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        input.expectsMediaDataInRealTime = false
+        let attributes: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height
+        ]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: attributes
+        )
+        guard writer.canAdd(input) else {
+            throw NSError(domain: "mergetest", code: 1, userInfo: [NSLocalizedDescriptionKey: "cannot add writer input"])
+        }
+        writer.add(input)
+        guard writer.startWriting() else {
+            throw writer.error ?? NSError(domain: "mergetest", code: 2, userInfo: [NSLocalizedDescriptionKey: "writer did not start"])
+        }
+        writer.startSession(atSourceTime: .zero)
+        guard let pool = adaptor.pixelBufferPool else {
+            throw NSError(domain: "mergetest", code: 3, userInfo: [NSLocalizedDescriptionKey: "no pixel buffer pool"])
+        }
+
+        for frame in 0..<30 {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            var buffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess,
+                  let buffer else {
+                throw NSError(domain: "mergetest", code: 4, userInfo: [NSLocalizedDescriptionKey: "cannot create pixel buffer"])
+            }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let base = CVPixelBufferGetBaseAddress(buffer) {
+                let bytes = CVPixelBufferGetBytesPerRow(buffer) * CVPixelBufferGetHeight(buffer)
+                memset(base, Int32(shade), bytes)
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)) else {
+                throw writer.error ?? NSError(domain: "mergetest", code: 5, userInfo: [NSLocalizedDescriptionKey: "cannot append frame"])
+            }
+        }
+        input.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting {
+                continuation.resume()
+            }
+        }
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "mergetest", code: 6, userInfo: [NSLocalizedDescriptionKey: "writer did not complete"])
         }
     }
 

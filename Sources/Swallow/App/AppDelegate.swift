@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var permissionItem: NSMenuItem!
     private var launchItem: NSMenuItem!
     private var recordingItem: NSMenuItem!
+    private var audioItem: NSMenuItem!
     private var presetIndex = 0
     private var recordingHotKeyAvailable = false
 
@@ -78,8 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard recording.isRecording else { return .terminateNow }
         showAlert(
-            title: "正在录制屏幕",
-            message: "请先停止录制，再退出 Swallow。录制文件需要完成写入后才能安全打开。"
+            title: recording.isAudioRecording ? "正在录音" : "正在录制屏幕",
+            message: "请先停止录制或录音，再退出 Swallow。文件需要完成写入后才能安全打开。"
         )
         return .terminateCancel
     }
@@ -99,8 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 fallback?.isTemplate = true
                 button.image = fallback
             }
-            button.setAccessibilityLabel("Swallow 截图与录屏")
-            button.toolTip = "Swallow 截图与录屏 (\(presets[presetIndex].title))"
+            button.setAccessibilityLabel("Swallow 截图、录屏与录音")
+            button.toolTip = "Swallow 截图、录屏与录音 (\(presets[presetIndex].title))"
         }
 
         let menu = NSMenu()
@@ -113,6 +114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recordingItem = NSMenuItem(title: "录制屏幕", action: #selector(recordingAction), keyEquivalent: "")
         recordingItem.target = self
         menu.addItem(recordingItem)
+
+        audioItem = NSMenuItem(title: "仅录音", action: #selector(audioRecordingAction), keyEquivalent: "")
+        audioItem.target = self
+        menu.addItem(audioItem)
 
         menu.addItem(.separator())
 
@@ -213,27 +218,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateStatusToolTip(registered: Bool? = nil) {
         guard let button = statusItem?.button else { return }
         if recording.isRecording {
-            button.toolTip = "Swallow 正在录制屏幕（⌥⌘R 停止）"
+            button.toolTip = "Swallow 正在录制（⌥⌘R 停止）"
             return
         }
         let registered = registered ?? true
         button.toolTip = registered
-            ? "Swallow 截图 & 录屏 (\(presets[presetIndex].title))"
-            : "Swallow 截图 & 录屏（截图快捷键注册失败）"
+            ? "Swallow 截图、录屏与录音 (\(presets[presetIndex].title))"
+            : "Swallow 截图、录屏与录音（截图快捷键注册失败）"
     }
 
     private func updateRecordingState() {
         guard recordingItem != nil else { return }
         let suffix = recordingHotKeyAvailable ? " (⌥⌘R)" : ""
         if recording.isRecording {
-            recordingItem.title = "停止录制\(suffix)"
+            recordingItem.title = "停止录制/录音\(suffix)"
             recordingItem.isEnabled = true
+            audioItem.isEnabled = false
         } else if recording.isSupported {
             recordingItem.title = "录制屏幕\(suffix)"
             recordingItem.isEnabled = true
+            audioItem.isEnabled = recording.isAudioSupported
         } else {
             recordingItem.title = "录制屏幕（需要 macOS 15+）"
             recordingItem.isEnabled = false
+            audioItem.isEnabled = recording.isAudioSupported
         }
         updateStatusToolTip()
     }
@@ -258,6 +266,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func recordingAction() {
         recording.toggle()
+    }
+
+    @objc private func audioRecordingAction() {
+        recording.startAudioRecording()
     }
 
     private func capture() {

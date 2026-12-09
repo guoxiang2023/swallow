@@ -7,6 +7,7 @@ final class RecordingToolbarView: NSView {
     var onStart: (@MainActor () -> Void)?
     var onCancel: (@MainActor () -> Void)?
     var onFullScreen: (@MainActor () -> Void)?
+    var onAudio: (@MainActor () -> Void)?
     var onAudioChanged: (@MainActor (RecordingAudioOptions) -> Void)?
 
     static let height: CGFloat = 46
@@ -26,6 +27,7 @@ final class RecordingToolbarView: NSView {
     private var systemButton: RecordingPillButton!
     private var micButton: RecordingPillButton!
     private var fullScreenButton: RecordingPillButton!
+    private var audioButton: RecordingPillButton!
     private var closeButton: ToolbarButton!
     private var startButton: RecordingPillButton!
     private var isBusy = false
@@ -125,6 +127,15 @@ final class RecordingToolbarView: NSView {
         )
         fullScreenButton.onClick = { [weak self] in self?.onFullScreen?() }
         add(fullScreenButton, width: 62, height: buttonHeight)
+
+        audioButton = RecordingPillButton(
+            title: "录音",
+            symbol: "waveform",
+            tooltip: "仅录音（麦克风）",
+            style: .normal
+        )
+        audioButton.onClick = { [weak self] in self?.onAudio?() }
+        add(audioButton, width: 62, height: buttonHeight)
 
         addSpacer()
 

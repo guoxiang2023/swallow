@@ -41,6 +41,14 @@ enum SwallowMain {
             SelfTest.runRecordingTest()
             exit(0)
         }
+        if arguments.contains("--audiotest") {
+            SelfTest.runAudioTest()
+            exit(0)
+        }
+        if arguments.contains("--mergetest") {
+            SelfTest.runMergeTest()
+            exit(0)
+        }
         if arguments.contains("--unexpectedrecordtest") {
             SelfTest.runUnexpectedRecordingTest()
             exit(0)

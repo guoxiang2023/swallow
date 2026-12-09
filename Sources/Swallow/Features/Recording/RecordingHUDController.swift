@@ -9,16 +9,19 @@ final class RecordingHUDController {
     var diagnosticPanel: NSPanel { panel }
     var diagnosticHUDView: RecordingHUDView { hudView }
 
-    private var startedAt: Date?
-    private var currentScreen: NSScreen?
     private var timer: Timer?
     private var autoHideTimer: Timer?
+    private var elapsed: TimeInterval = 0
+    private var lastTick: Date?
+    private var paused = false
 
     var onStop: (@MainActor () -> Void)?
+    var onPause: (@MainActor () -> Void)?
 
     init() {
         panel.contentView = hudView
         hudView.onStop = { [weak self] in self?.onStop?() }
+        hudView.onPause = { [weak self] in self?.onPause?() }
         hudView.onClose = { [weak self] in self?.hide() }
         hudView.onReveal = { url in
             NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -26,32 +29,54 @@ final class RecordingHUDController {
     }
 
     func showRecording(startedAt: Date, audio: RecordingAudioOptions, on screen: NSScreen) {
-        self.startedAt = startedAt
-        self.currentScreen = screen
-        autoHideTimer?.invalidate()
+        resetTimer(startedAt: startedAt)
         hudView.setRecording(startedAt: startedAt, audio: audio)
-        resizeAndPosition()
+        resizeAndPosition(on: screen)
         panel.orderFrontRegardless()
         startTimer()
     }
 
+    func showAudioRecording(startedAt: Date, on screen: NSScreen) {
+        resetTimer(startedAt: startedAt)
+        hudView.setAudioRecording(startedAt: startedAt)
+        resizeAndPosition(on: screen)
+        panel.orderFrontRegardless()
+        startTimer()
+    }
+
+    func setPaused(_ paused: Bool) {
+        guard self.paused != paused else { return }
+        if paused {
+            updateElapsedBeforePause()
+            lastTick = nil
+        } else {
+            lastTick = Date()
+        }
+        self.paused = paused
+        hudView.setPaused(paused)
+        resizeAndPosition(on: currentScreen)
+    }
+
+    func updateAudioLevel(_ level: Float) {
+        hudView.updateAudioLevel(level)
+    }
+
     func showSaving() {
+        updateElapsedBeforePause()
         timer?.invalidate()
         timer = nil
-        let elapsed = startedAt.map { Date().timeIntervalSince($0) } ?? 0
         hudView.setSaving(elapsed: elapsed)
-        resizeAndPosition()
+        resizeAndPosition(on: currentScreen)
         panel.orderFrontRegardless()
     }
 
     func showCompleted(_ result: RecordingResult) {
         timer?.invalidate()
         timer = nil
-        let elapsed = startedAt.map { Date().timeIntervalSince($0) } ?? 0
         let duration = result.duration > 0.1 ? result.duration : elapsed
         hudView.setCompleted(duration: duration)
         hudView.setCompletedURL(result.url)
-        resizeAndPosition()
+        resizeAndPosition(on: currentScreen)
         panel.orderFrontRegardless()
         scheduleAutoHide(after: 12)
     }
@@ -60,7 +85,7 @@ final class RecordingHUDController {
         timer?.invalidate()
         timer = nil
         hudView.setFailed(message: message)
-        resizeAndPosition()
+        resizeAndPosition(on: currentScreen)
         panel.orderFrontRegardless()
         scheduleAutoHide(after: 8)
     }
@@ -70,20 +95,46 @@ final class RecordingHUDController {
         timer = nil
         autoHideTimer?.invalidate()
         autoHideTimer = nil
-        startedAt = nil
+        elapsed = 0
+        lastTick = nil
+        paused = false
         panel.orderOut(nil)
+    }
+
+    private var currentScreen: NSScreen?
+
+    private func resetTimer(startedAt: Date) {
+        timer?.invalidate()
+        autoHideTimer?.invalidate()
+        autoHideTimer = nil
+        elapsed = 0
+        lastTick = startedAt
+        paused = false
     }
 
     private func startTimer() {
         timer?.invalidate()
-        let timer = Timer(timeInterval: 0.5, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        let timer = Timer(timeInterval: 0.2, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
         self.timer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
 
     @objc private func tick() {
-        guard let startedAt else { return }
-        hudView.updateElapsed(Date().timeIntervalSince(startedAt))
+        guard !paused else { return }
+        let now = Date()
+        if let lastTick {
+            elapsed += now.timeIntervalSince(lastTick)
+        }
+        lastTick = now
+        hudView.updateElapsed(elapsed)
+    }
+
+    private func updateElapsedBeforePause() {
+        guard !paused, let lastTick else { return }
+        let now = Date()
+        elapsed += now.timeIntervalSince(lastTick)
+        self.lastTick = now
+        hudView.updateElapsed(elapsed)
     }
 
     private func scheduleAutoHide(after interval: TimeInterval) {
@@ -97,7 +148,10 @@ final class RecordingHUDController {
         hide()
     }
 
-    private func resizeAndPosition() {
+    private func resizeAndPosition(on screen: NSScreen?) {
+        currentScreen = screen ?? currentScreen
+        hudView.needsLayout = true
+        hudView.layoutSubtreeIfNeeded()
         let size = hudView.preferredSize
         panel.setContentSize(size)
         hudView.frame = NSRect(origin: .zero, size: size)
@@ -116,7 +170,7 @@ final class RecordingHUDController {
 private final class RecordingHUDPanel: NSPanel {
     init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 240, height: 44),
+            contentRect: NSRect(x: 0, y: 0, width: 280, height: 48),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -137,4 +191,3 @@ private final class RecordingHUDPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
-

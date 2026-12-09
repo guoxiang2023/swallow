@@ -1,4 +1,4 @@
-# Swallow 1.0.0
+# Swallow 1.1.0
 
 Swallow 是一个轻量的 macOS 截图与录屏小工具，使用原生 Swift/AppKit 构建；通用二进制同时支持 Apple Silicon 与 Intel。
 
@@ -11,18 +11,20 @@ Swallow 是一个轻量的 macOS 截图与录屏小工具，使用原生 Swift/A
 
 ## 本次更新
 
-- 首次录屏请求麦克风权限前先收起选区浮层，系统授权弹窗显示在最前，避免误以为卡死
-- 修复录制浮条右侧停止按钮被裁切
+- 录屏支持暂停和继续；暂停期间不计时，继续后自动拼接前后片段
+- 新增单独录音：麦克风录音保存为 M4A，浮条显示实时输入电平曲线
+- 点击录音按钮或菜单栏「仅录音」即可开始，不需要屏幕录制权限
+- 重新布局录制浮条：首次录制、暂停、录音和停止按钮均保持完整留白，不再裁切或拉伸
+- 首次录屏请求麦克风权限前先收起选区浮层，系统授权弹窗显示在最前
 - 录屏错误提示改为非模态，提示存在时截图与录制快捷键仍可用
 - 修复录制被系统提前结束时保存超时
-- 增加实际录屏面板布局诊断
 
 ## 下载哪个安装包
 
-- **Apple Silicon（M1/M2/M3/M4）**：`Swallow-1.0.0-macos-arm64.dmg`
-- **Intel Mac**：`Swallow-1.0.0-macos-x86_64.dmg`
-- **不确定或希望一个包通用**：`Swallow-1.0.0-macos-universal.dmg`
-- 需要直接解压 App：`Swallow-1.0.0-macos-universal.zip`
+- **Apple Silicon（M1/M2/M3/M4）**：`Swallow-1.1.0-macos-arm64.dmg`
+- **Intel Mac**：`Swallow-1.1.0-macos-x86_64.dmg`
+- **不确定或希望一个包通用**：`Swallow-1.1.0-macos-universal.dmg`
+- 需要直接解压 App：`Swallow-1.1.0-macos-universal.zip`
 
 通用包同时包含 `arm64` 与 `x86_64`，在任何受支持的 Mac 上都能运行；按芯片拆分的 DMG 体积更小。
 

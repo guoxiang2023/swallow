@@ -68,3 +68,8 @@ enum RecordingError: LocalizedError {
         }
     }
 }
+
+/// A microphone-only recording request.
+struct AudioRecordingRequest {
+    let outputURL: URL
+}

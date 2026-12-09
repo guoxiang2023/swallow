@@ -10,6 +10,7 @@ protocol RecordingSelectionCoordinating: AnyObject {
     )
     func recordingSelection(_ view: RecordingSelectionView, didChangeAudio audio: RecordingAudioOptions)
     func recordingSelectionDidRequestCancel(_ view: RecordingSelectionView)
+    func recordingSelectionDidRequestAudio(_ view: RecordingSelectionView)
 }
 
 /// Frozen-screen overlay for choosing the recording rectangle.
@@ -65,6 +66,10 @@ final class RecordingSelectionView: NSView {
             self.coordinator?.recordingSelectionDidRequestCancel(self)
         }
         toolbar.onFullScreen = { [weak self] in self?.selectFullScreen() }
+        toolbar.onAudio = { [weak self] in
+            guard let self else { return }
+            self.coordinator?.recordingSelectionDidRequestAudio(self)
+        }
         toolbar.onAudioChanged = { [weak self] audio in
             guard let self else { return }
             self.coordinator?.recordingSelection(self, didChangeAudio: audio)
@@ -318,6 +323,8 @@ final class RecordingSelectionView: NSView {
                 toolbar.toggleSystemAudio()
             case "m":
                 toolbar.toggleMicrophone()
+            case "a":
+                coordinator?.recordingSelectionDidRequestAudio(self)
             default:
                 super.keyDown(with: event)
             }

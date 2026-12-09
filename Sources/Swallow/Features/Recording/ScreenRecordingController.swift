@@ -10,13 +10,21 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
     private let exporter: RecordingExporting
     private let hud: RecordingHUDController
     private let recorder: ScreenRecordingProviding?
+    private let audioRecorder: AudioRecordingProviding?
 
+    private enum RecordingMode {
+        case screen
+        case audio
+    }
+
+    private var activeMode: RecordingMode?
     private var windows: [RecordingSelectionWindow] = []
     private var activeWindow: RecordingSelectionWindow?
     private var previousApp: NSRunningApplication?
     private var isCapturing = false
     private var isStarting = false
     private var isStopping = false
+    private var isPausing = false
     private var startGeneration = 0
     private var audioOptions = RecordingAudioOptions.default
 
@@ -25,7 +33,16 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
     var onError: ((String, String) -> Void)?
 
     var isSupported: Bool { recorder != nil }
-    var isRecording: Bool { recorder?.isRecording ?? false }
+    var isAudioSupported: Bool { audioRecorder != nil }
+    var isRecording: Bool {
+        (activeMode == .screen && recorder?.isRecording == true)
+            || (activeMode == .audio && audioRecorder?.isRecording == true)
+    }
+    var isPaused: Bool {
+        (activeMode == .screen && recorder?.isPaused == true)
+            || (activeMode == .audio && audioRecorder?.isPaused == true)
+    }
+    var isAudioRecording: Bool { activeMode == .audio && isRecording }
     var isSelecting: Bool { !windows.isEmpty }
     var isActive: Bool { isRecording || isSelecting }
 
@@ -35,13 +52,15 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
         microphone: MicrophonePermissionProviding = MicrophonePermissionService(),
         exporter: RecordingExporting = RecordingExporter(),
         hud: RecordingHUDController? = nil,
-        recorder: ScreenRecordingProviding? = nil
+        recorder: ScreenRecordingProviding? = nil,
+        audioRecorder: AudioRecordingProviding? = nil
     ) {
         self.screenCapture = screenCapture
         self.permission = permission
         self.microphone = microphone
         self.exporter = exporter
         self.hud = hud ?? RecordingHUDController()
+        self.audioRecorder = audioRecorder ?? AudioRecordingService()
         self.audioOptions = Self.loadAudioOptions()
 
         if let recorder {
@@ -59,6 +78,9 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
         self.recorder?.onUnexpectedStop = { [weak self] result, error in
             self?.handleUnexpectedStop(result: result, error: error)
         }
+        self.hud.onPause = { [weak self] in
+            self?.togglePause()
+        }
     }
 
     // MARK: - Entry points
@@ -72,8 +94,17 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
             cancelSelection()
             return
         }
-        guard !isStarting else { return }
+        guard !isStarting, !isPausing else { return }
         beginSelection()
+    }
+
+    /// Starts a microphone-only recording without opening the screen selector.
+    func startAudioRecording() {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            showMessage("无法开始录音", "找不到可用的屏幕")
+            return
+        }
+        startAudio(on: screen)
     }
 
     func beginSelection() {
@@ -81,7 +112,7 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
             showMessage("无法录制屏幕", RecordingError.unsupportedOS.localizedDescription)
             return
         }
-        guard !isCapturing, !isSelecting else { return }
+        guard !isCapturing, !isSelecting, !isRecording, !isStarting, !isPausing else { return }
         guard permission.isGranted else {
             permission.request()
             onPermissionRequired?()
@@ -110,6 +141,57 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
 
     func openFolder() {
         exporter.openFolder()
+    }
+
+    // MARK: - Audio-only recording
+
+    private func startAudio(on screen: NSScreen) {
+        guard let audioRecorder, !isStarting, !isStopping, !isRecording, !isPausing else {
+            if audioRecorder == nil {
+                showMessage("无法录音", "当前环境不支持麦克风录音")
+            }
+            return
+        }
+        isStarting = true
+        if !isSelecting {
+            previousApp = NSWorkspace.shared.frontmostApplication
+        }
+        closeSelectionWindows(reactivate: false)
+        NSApp.activate(ignoringOtherApps: true)
+
+        Task { @MainActor in
+            defer { self.isStarting = false }
+            let granted = await self.microphone.request()
+            guard granted else {
+                self.previousApp?.activate(options: [])
+                self.previousApp = nil
+                self.showMessage(
+                    "麦克风未开启",
+                    "单独录音需要麦克风权限。请到系统设置 > 隐私与安全性 > 麦克风中允许 Swallow，然后重试。"
+                )
+                return
+            }
+
+            let request = AudioRecordingRequest(
+                outputURL: self.exporter.makeOutputURL(fileExtension: "m4a")
+            )
+            audioRecorder.onLevel = { [weak self] level in
+                self?.hud.updateAudioLevel(level)
+            }
+            do {
+                try await audioRecorder.start(request)
+                self.activeMode = .audio
+                self.hud.showAudioRecording(startedAt: Date(), on: screen)
+                self.onRecordingStateChanged?(true)
+                self.previousApp?.activate(options: [])
+                self.previousApp = nil
+            } catch {
+                audioRecorder.onLevel = nil
+                self.previousApp?.activate(options: [])
+                self.previousApp = nil
+                self.showMessage("无法开始录音", error.localizedDescription)
+            }
+        }
     }
 
     // MARK: - Recording selection delegate
@@ -176,17 +258,19 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
             let request = RecordingRequest(
                 displayID: displayID,
                 sourceRect: rect,
-                outputURL: self.exporter.makeOutputURL(),
+                outputURL: self.exporter.makeOutputURL(fileExtension: "mp4"),
                 audio: effectiveAudio
             )
 
             do {
                 try await recorder.start(request)
+                self.activeMode = .screen
 
                 guard generation == self.startGeneration else {
                     if let result = try? await recorder.stop() {
                         try? FileManager.default.removeItem(at: result.url)
                     }
+                    self.activeMode = nil
                     self.hud.hide()
                     return
                 }
@@ -206,6 +290,7 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
                     )
                 }
             } catch {
+                self.activeMode = nil
                 if !self.permission.isGranted {
                     self.permission.request()
                     self.onPermissionRequired?()
@@ -225,21 +310,44 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
         cancelSelection()
     }
 
+    func recordingSelectionDidRequestAudio(_ view: RecordingSelectionView) {
+        guard !isStarting, !isRecording, !isStopping, !isPausing else { return }
+        startAudio(on: view.screen)
+    }
+
     // MARK: - Recording lifecycle
 
     private func stopRecording() async {
-        guard let recorder, recorder.isRecording, !isStopping else { return }
+        guard let mode = activeMode, !isStopping, !isStarting, !isPausing else { return }
         isStopping = true
         hud.showSaving()
 
         do {
-            let result = try await recorder.stop()
+            let result: RecordingResult
+            switch mode {
+            case .screen:
+                guard let recorder, recorder.isRecording else {
+                    throw RecordingError.notRecording
+                }
+                result = try await recorder.stop()
+            case .audio:
+                guard let audioRecorder, audioRecorder.isRecording else {
+                    throw RecordingError.notRecording
+                }
+                result = try await audioRecorder.stop()
+                audioRecorder.onLevel = nil
+            }
+            activeMode = nil
             isStopping = false
             onRecordingStateChanged?(false)
             hud.showCompleted(result)
         } catch {
+            activeMode = nil
+            audioRecorder?.onLevel = nil
             isStopping = false
             if case RecordingError.notRecording = error {
+                onRecordingStateChanged?(false)
+                hud.hide()
                 return
             }
             onRecordingStateChanged?(false)
@@ -248,7 +356,47 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
         }
     }
 
+    func togglePause() {
+        guard let mode = activeMode, isRecording, !isStarting, !isStopping, !isPausing else {
+            return
+        }
+        isPausing = true
+        Task { @MainActor in
+            defer { self.isPausing = false }
+            do {
+                let paused: Bool
+                switch mode {
+                case .screen:
+                    guard let recorder else { throw RecordingError.notRecording }
+                    if recorder.isPaused {
+                        try await recorder.resume()
+                        paused = false
+                    } else {
+                        try await recorder.pause()
+                        paused = true
+                    }
+                case .audio:
+                    guard let audioRecorder else { throw RecordingError.notRecording }
+                    if audioRecorder.isPaused {
+                        try await audioRecorder.resume()
+                        paused = false
+                    } else {
+                        try await audioRecorder.pause()
+                        paused = true
+                    }
+                }
+                self.hud.setPaused(paused)
+            } catch {
+                self.showMessage(
+                    "无法暂停或继续",
+                    error.localizedDescription
+                )
+            }
+        }
+    }
+
     private func handleUnexpectedStop(result: RecordingResult?, error: Error) {
+        activeMode = nil
         isStopping = false
         onRecordingStateChanged?(false)
         if let result {
