@@ -30,12 +30,11 @@ Swallow 是一个轻量的 macOS 截图与录屏小工具，使用原生 Swift/A
 
 1. 下载对应芯片的 DMG，双击打开
 2. 把 `Swallow.app` 拖到 `Applications` 文件夹
-3. 首次启动若提示无法验证开发者，右键选择「打开」；或在终端执行：
-
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Swallow.app
-   ```
-
+3. 首次启动若提示无法验证开发者：
+   - 先双击 `Swallow.app`，让系统显示一次拦截提示，然后关闭提示
+   - 打开「系统设置 › 隐私与安全性」，在「安全性」区域点击「仍要打开」
+   - 输入 Mac 登录密码并确认打开
+   - macOS 15 及以上不再支持按住 Control 点击绕过 Gatekeeper。如果看不到「仍要打开」，再尝试打开一次应用后回到该页面；该按钮通常只保留约一小时
 4. 系统设置 › 隐私与安全性 › 屏幕与系统音频录制，授予 Swallow 权限并重启应用
 5. 首次录屏会请求麦克风权限
 
