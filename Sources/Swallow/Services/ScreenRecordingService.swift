@@ -6,6 +6,7 @@ import ScreenCaptureKit
 protocol ScreenRecordingProviding: AnyObject {
     var isRecording: Bool { get }
     var isPaused: Bool { get }
+    var isFinalizing: Bool { get }
     var onUnexpectedStop: ((RecordingResult?, Error) -> Void)? { get set }
     func start(_ request: RecordingRequest) async throws
     func pause() async throws
@@ -32,7 +33,7 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         case paused
         case resuming
         case stopping
-        case failed
+        case finalizing
     }
 
     @MainActor
@@ -61,6 +62,7 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
     private let permission: ScreenPermissionProviding
     private var stream: SCStream?
     private var phase: Phase = .idle
+    private var generation = 0
     private var currentSession: OutputSession?
     private var segmentURLs: [URL] = []
     private var segmentDirectory: URL?
@@ -72,11 +74,15 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
     var onUnexpectedStop: ((RecordingResult?, Error) -> Void)?
 
     var isRecording: Bool {
-        hasStarted && stream != nil && phase != .failed
+        hasStarted && stream != nil
     }
 
     var isPaused: Bool {
         phase == .paused
+    }
+
+    var isFinalizing: Bool {
+        phase == .finalizing
     }
 
     init(permission: ScreenPermissionProviding = ScreenPermissionService()) {
@@ -85,8 +91,14 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
     }
 
     func start(_ request: RecordingRequest) async throws {
-        guard !isRecording else { throw RecordingError.alreadyRecording }
+        // Keep the previous recording's finalization and its segment cleanup
+        // completely ahead of a new start. isRecording alone is not enough
+        // because it can become false while export/preservation is in flight.
+        guard phase == .idle, stream == nil, currentSession == nil, !hasStarted else {
+            throw RecordingError.startFailed("上一段录制正在保存，请稍候")
+        }
         guard permission.isGranted else { throw RecordingError.noPermission }
+        generation += 1
         guard request.sourceRect.width >= 2, request.sourceRect.height >= 2 else {
             throw RecordingError.invalidSelection
         }
@@ -320,7 +332,7 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         session: OutputSession?,
         stopStream: Bool
     ) async -> Error {
-        phase = .failed
+        phase = .finalizing
         let stream = self.stream
         if stopStream, let stream {
             try? await stream.stopCapture()
@@ -397,9 +409,10 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
 
     private func handleUnexpectedStop(_ error: Error, stopStream: Bool) {
         guard phase == .recording || phase == .paused else { return }
-        phase = .failed
+        phase = .finalizing
         let stream = self.stream
         let session = currentSession
+        let generation = self.generation
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -412,6 +425,7 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
                     self.segmentURLs.append(session.url)
                 }
             }
+            guard generation == self.generation else { return }
             do {
                 let result = try await self.mergeSegments()
                 self.cleanupSegments()
@@ -437,8 +451,9 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
     /// finalized in that case; publish it instead of leaving the HUD recording.
     private func handleUnexpectedFinish() {
         guard phase == .recording, let session = currentSession else { return }
-        phase = .failed
+        phase = .finalizing
         let stream = self.stream
+        let generation = self.generation
         segmentURLs.append(session.url)
         currentSession = nil
         NSLog("Swallow recording output finished outside stop(); saving")
@@ -448,6 +463,7 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
             if let stream {
                 try? await stream.stopCapture()
             }
+            guard generation == self.generation else { return }
             do {
                 let result = try await self.mergeSegments()
                 self.cleanupSegments()
@@ -490,7 +506,9 @@ extension ScreenRecordingService: SCStreamDelegate {
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor [weak self] in
-            guard let self, self.hasStarted else { return }
+            // A late callback from a previous stream must never touch the
+            // current capture or its finalization state.
+            guard let self, self.hasStarted, self.stream === stream else { return }
             switch self.phase {
             case .recording, .paused:
                 self.handleUnexpectedStop(error, stopStream: false)
@@ -499,7 +517,7 @@ extension ScreenRecordingService: SCStreamDelegate {
                 // Unblock the operation instead of making it wait for a full
                 // timeout. The operation owns the terminal handling.
                 self.currentSession?.resolve(.failure(error))
-            case .idle, .resuming, .failed:
+            case .idle, .resuming, .finalizing:
                 break
             }
         }
@@ -522,7 +540,7 @@ extension ScreenRecordingService: SCRecordingOutputDelegate {
                 self.streamError = error
             case .paused:
                 self.handleUnexpectedStop(error, stopStream: false)
-            case .idle, .resuming, .failed:
+            case .idle, .resuming, .finalizing:
                 break
             }
         }

@@ -230,7 +230,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateRecordingState() {
         guard recordingItem != nil else { return }
         let suffix = recordingHotKeyAvailable ? " (⌥⌘R)" : ""
-        if recording.isRecording {
+        if recording.isFinalizing {
+            recordingItem.title = "正在保存录制…"
+            recordingItem.isEnabled = false
+            audioItem.isEnabled = false
+        } else if recording.isRecording {
             recordingItem.title = "停止录制/录音\(suffix)"
             recordingItem.isEnabled = true
             audioItem.isEnabled = false

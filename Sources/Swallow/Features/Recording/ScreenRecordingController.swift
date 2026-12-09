@@ -43,6 +43,7 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
             || (activeMode == .audio && audioRecorder?.isPaused == true)
     }
     var isAudioRecording: Bool { activeMode == .audio && isRecording }
+    var isFinalizing: Bool { activeMode == .screen && recorder?.isFinalizing == true }
     var isSelecting: Bool { !windows.isEmpty }
     var isActive: Bool { isRecording || isSelecting }
 
@@ -86,6 +87,7 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
     // MARK: - Entry points
 
     func toggle() {
+        if isFinalizing { return }
         if isRecording || isStopping {
             Task { @MainActor in await stopRecording() }
             return
@@ -112,7 +114,9 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
             showMessage("无法录制屏幕", RecordingError.unsupportedOS.localizedDescription)
             return
         }
-        guard !isCapturing, !isSelecting, !isRecording, !isStarting, !isPausing else { return }
+        guard !isCapturing, !isSelecting, !isRecording, !isFinalizing, !isStarting, !isPausing else {
+            return
+        }
         guard permission.isGranted else {
             permission.request()
             onPermissionRequired?()
@@ -146,7 +150,7 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
     // MARK: - Audio-only recording
 
     private func startAudio(on screen: NSScreen) {
-        guard let audioRecorder, !isStarting, !isStopping, !isRecording, !isPausing else {
+        guard let audioRecorder, !isStarting, !isStopping, !isRecording, !isFinalizing, !isPausing else {
             if audioRecorder == nil {
                 showMessage("无法录音", "当前环境不支持麦克风录音")
             }
@@ -318,7 +322,9 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
     // MARK: - Recording lifecycle
 
     private func stopRecording() async {
-        guard let mode = activeMode, !isStopping, !isStarting, !isPausing else { return }
+        guard let mode = activeMode, !isStopping, !isStarting, !isPausing, !isFinalizing else {
+            return
+        }
         isStopping = true
         hud.showSaving()
 
@@ -357,7 +363,8 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
     }
 
     func togglePause() {
-        guard let mode = activeMode, isRecording, !isStarting, !isStopping, !isPausing else {
+        guard let mode = activeMode, isRecording, !isStarting, !isStopping, !isPausing,
+              !isFinalizing else {
             return
         }
         isPausing = true
