@@ -6,6 +6,7 @@ protocol AudioRecordingProviding: AnyObject {
     var isRecording: Bool { get }
     var isPaused: Bool { get }
     var onLevel: ((Float) -> Void)? { get set }
+    var onUnexpectedStop: ((RecordingResult?, Error) -> Void)? { get set }
     func start(_ request: AudioRecordingRequest) async throws
     func pause() async throws
     func resume() async throws
@@ -23,6 +24,7 @@ final class AudioRecordingService: NSObject, AudioRecordingProviding {
     private var outputURL: URL?
 
     var onLevel: ((Float) -> Void)?
+    var onUnexpectedStop: ((RecordingResult?, Error) -> Void)?
 
     var isRecording: Bool { active }
     var isPaused: Bool { paused }
@@ -112,12 +114,42 @@ final class AudioRecordingService: NSObject, AudioRecordingProviding {
 extension AudioRecordingService: AVAudioRecorderDelegate {
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         Task { @MainActor [weak self] in
-            guard let self, self.active, !flag else { return }
+            guard let self else { return }
+            // Ignore a stale recorder and the normal stop() callback, which
+            // clears active before calling recorder.stop().
+            guard self.recorder === recorder, self.active else { return }
+
+            let url = self.outputURL
+            let duration = recorder.currentTime
+            let hasData: Bool = {
+                guard let url,
+                      let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                      let size = (attributes[.size] as? NSNumber)?.int64Value else {
+                    return false
+                }
+                return size > 0
+            }()
+
             self.active = false
             self.paused = false
             self.levelTimer?.invalidate()
             self.levelTimer = nil
             self.recorder = nil
+            self.outputURL = nil
+            self.onLevel?(0)
+
+            if flag, let url, hasData {
+                self.onUnexpectedStop?(
+                    RecordingResult(url: url, duration: max(0, duration)),
+                    RecordingError.recordingEnded
+                )
+            } else {
+                var detail = "录音被系统提前结束"
+                if let url, hasData {
+                    detail += "。文件可能仍在：\(url.path)"
+                }
+                self.onUnexpectedStop?(nil, RecordingError.stopFailed(detail))
+            }
         }
     }
 }

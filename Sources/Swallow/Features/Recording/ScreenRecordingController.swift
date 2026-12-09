@@ -79,6 +79,9 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
         self.recorder?.onUnexpectedStop = { [weak self] result, error in
             self?.handleUnexpectedStop(result: result, error: error)
         }
+        self.audioRecorder?.onUnexpectedStop = { [weak self] result, error in
+            self?.handleUnexpectedStop(result: result, error: error)
+        }
         self.hud.onPause = { [weak self] in
             self?.togglePause()
         }
@@ -409,14 +412,17 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
     }
 
     private func handleUnexpectedStop(result: RecordingResult?, error: Error) {
+        let wasAudio = activeMode == .audio
         activeMode = nil
         isStopping = false
+        isPausing = false
+        audioRecorder?.onLevel = nil
         onRecordingStateChanged?(false)
         if let result {
             hud.showCompleted(result)
         } else {
             hud.showFailure(error.localizedDescription)
-            showMessage("录制意外停止", error.localizedDescription)
+            showMessage(wasAudio ? "录音意外停止" : "录制意外停止", error.localizedDescription)
         }
     }
 
