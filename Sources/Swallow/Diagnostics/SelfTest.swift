@@ -493,6 +493,54 @@ enum SelfTest {
     }
 
     @MainActor
+    static func runRecoveryTest() {
+        let directory = URL(fileURLWithPath: "/tmp/swallow-recovery-test", isDirectory: true)
+        try? FileManager.default.removeItem(at: directory)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            print("recoverytest: setup failed: \(error.localizedDescription)")
+            return
+        }
+
+        let first = directory.appendingPathComponent("part-1.mp4")
+        let second = directory.appendingPathComponent("part-2.mp4")
+        let output = directory.appendingPathComponent("Movies/Swallow/final.mp4")
+        do {
+            try Data("first".utf8).write(to: first)
+            try Data("second".utf8).write(to: second)
+            try FileManager.default.createDirectory(
+                at: output.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+        } catch {
+            print("recoverytest: setup failed: \(error.localizedDescription)")
+            return
+        }
+
+        let result = RecordingRecovery.preserve(
+            [first, second],
+            near: output,
+            fallbackDirectory: nil
+        )
+        let parts = (try? FileManager.default.contentsOfDirectory(
+            at: result.folder ?? directory,
+            includingPropertiesForKeys: nil
+        )) ?? []
+        let passed = result.savedCount == 2
+            && result.remaining.isEmpty
+            && result.folder != nil
+            && parts.count == 2
+            && !FileManager.default.fileExists(atPath: first.path)
+        print(
+            "recoverytest: saved=\(result.savedCount) remaining=\(result.remaining.count) "
+                + "folder=\(result.folder?.path ?? "nil") parts=\(parts.count) "
+                + "sourceMoved=\(!FileManager.default.fileExists(atPath: first.path)) "
+                + (passed ? "PASS" : "FAIL")
+        )
+    }
+
+    @MainActor
     static func runAlertTest() {
         _ = NSApplication.shared
         AppAlertController.shared.show(

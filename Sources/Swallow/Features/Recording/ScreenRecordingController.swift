@@ -387,6 +387,12 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
                 }
                 self.hud.setPaused(paused)
             } catch {
+                if !self.isRecording {
+                    self.activeMode = nil
+                    self.audioRecorder?.onLevel = nil
+                    self.onRecordingStateChanged?(false)
+                    self.hud.showFailure(error.localizedDescription)
+                }
                 self.showMessage(
                     "无法暂停或继续",
                     error.localizedDescription

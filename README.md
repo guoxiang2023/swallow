@@ -133,6 +133,7 @@ swift run Swallow --scrolltest # 用合成帧测试长截图拼接
 swift run Swallow --recordingtest # 渲染录屏选区、录制浮条和完成状态
 swift run Swallow --hudpaneltest # 用实际录屏面板验证首次录制、暂停、录音和停止按钮留白
 swift run Swallow --mergetest    # 合成两段视频并验证暂停分片拼接
+swift run Swallow --recoverytest # 验证录制失败时分片会保留到恢复目录
 swift run Swallow --audiotest    # 测试麦克风录音与暂停/继续（需麦克风权限）
 swift run Swallow --recordtest    # 实际录制 2 秒并检查视频/音轨（需屏幕录制权限）
 swift run Swallow --recordtest --mic # 同时测试麦克风，检查音轨峰值（需麦克风权限）

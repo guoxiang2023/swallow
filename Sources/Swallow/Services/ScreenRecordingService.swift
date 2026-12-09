@@ -17,35 +17,66 @@ protocol ScreenRecordingProviding: AnyObject {
 /// Requires macOS 15: SCRecordingOutput and microphone capture start there.
 ///
 /// Pause is implemented with consecutive SCRecordingOutput segments on the same
-/// stream. Removing an output finalizes that segment; adding a new output starts
-/// the next one without interrupting screen capture. Segments are concatenated
-/// when recording stops.
+/// stream. Every output owns exactly one finish handshake. Delegate callbacks
+/// are matched by output identity so a stale callback can never resolve a newer
+/// segment's waiter. On terminal failure, finalized segments are moved to a
+/// recovery folder instead of being deleted.
 @available(macOS 15.0, *)
 @MainActor
 final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
 
+    private enum Phase: Equatable {
+        case idle
+        case recording
+        case pausing
+        case paused
+        case resuming
+        case stopping
+        case failed
+    }
+
+    @MainActor
+    private final class OutputSession {
+        let output: SCRecordingOutput
+        let url: URL
+        private let waiter = FinishWaiter()
+        private var resolved = false
+
+        init(output: SCRecordingOutput, url: URL) {
+            self.output = output
+            self.url = url
+        }
+
+        func resolve(_ result: Result<Void, Error>) {
+            guard !resolved else { return }
+            resolved = true
+            waiter.resolve(result)
+        }
+
+        func wait(timeout: TimeInterval) async throws {
+            try await waiter.wait(timeout: timeout)
+        }
+    }
+
     private let permission: ScreenPermissionProviding
     private var stream: SCStream?
-    private var currentOutput: SCRecordingOutput?
-    private var currentSegmentURL: URL?
+    private var phase: Phase = .idle
+    private var currentSession: OutputSession?
     private var segmentURLs: [URL] = []
     private var segmentDirectory: URL?
     private var nextSegmentIndex = 1
     private var outputURL: URL?
-    private var finishWaiter: FinishWaiter?
-    private var stopping = false
     private var hasStarted = false
-    private var paused = false
-    private var pendingOutputFailure: Error?
+    private var streamError: Error?
 
     var onUnexpectedStop: ((RecordingResult?, Error) -> Void)?
 
     var isRecording: Bool {
-        hasStarted && stream != nil
+        hasStarted && stream != nil && phase != .failed
     }
 
     var isPaused: Bool {
-        hasStarted && paused
+        phase == .paused
     }
 
     init(permission: ScreenPermissionProviding = ScreenPermissionService()) {
@@ -140,12 +171,10 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         self.segmentDirectory = directory
         self.segmentURLs = []
         self.nextSegmentIndex = 1
-        self.currentOutput = nil
-        self.currentSegmentURL = nil
-        self.stopping = false
+        self.currentSession = nil
+        self.phase = .idle
         self.hasStarted = false
-        self.paused = false
-        self.pendingOutputFailure = nil
+        self.streamError = nil
 
         do {
             try addOutput(to: stream)
@@ -165,102 +194,78 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         }
 
         hasStarted = true
-        stopping = false
+        phase = .recording
         NSLog("Swallow recording started")
     }
 
     func pause() async throws {
-        guard let stream, let output = currentOutput, hasStarted, !paused, !stopping else {
+        guard phase == .recording, let stream, let session = currentSession else {
             throw RecordingError.notRecording
         }
-        guard let segmentURL = currentSegmentURL else {
-            throw RecordingError.outputMissing
-        }
-
-        let waiter = FinishWaiter()
-        finishWaiter = waiter
-        pendingOutputFailure = nil
-        do {
-            try stream.removeRecordingOutput(output)
-        } catch {
-            finishWaiter = nil
-            throw RecordingError.stopFailed(error.localizedDescription)
-        }
+        phase = .pausing
+        streamError = nil
 
         do {
-            try await waiter.wait(timeout: 30)
+            try stream.removeRecordingOutput(session.output)
+            try await session.wait(timeout: 30)
+            if let streamError {
+                throw streamError
+            }
+            segmentURLs.append(session.url)
+            currentSession = nil
+            phase = .paused
+            NSLog("Swallow recording paused")
         } catch {
-            finishWaiter = nil
-            throw RecordingError.stopFailed(error.localizedDescription)
+            let terminal = await terminalFailure(error, session: session, stopStream: true)
+            throw terminal
         }
-        finishWaiter = nil
-        if let error = pendingOutputFailure {
-            pendingOutputFailure = nil
-            throw RecordingError.stopFailed(error.localizedDescription)
-        }
-
-        segmentURLs.append(segmentURL)
-        self.currentOutput = nil
-        currentSegmentURL = nil
-        paused = true
-        NSLog("Swallow recording paused")
     }
 
     func resume() async throws {
-        guard let stream, hasStarted, paused, !stopping else {
+        guard phase == .paused, let stream else {
             throw RecordingError.notRecording
+        }
+        if let streamError {
+            let terminal = await terminalFailure(streamError, session: nil, stopStream: false)
+            throw terminal
         }
         do {
             try addOutput(to: stream)
+            phase = .recording
+            streamError = nil
+            NSLog("Swallow recording resumed")
         } catch {
             throw RecordingError.startFailed(error.localizedDescription)
         }
-        paused = false
-        NSLog("Swallow recording resumed")
     }
 
     func stop() async throws -> RecordingResult {
-        guard let stream, hasStarted, !stopping else {
+        guard phase == .recording || phase == .paused, let stream else {
             throw RecordingError.notRecording
         }
-        stopping = true
+        let session = currentSession
+        phase = .stopping
+        streamError = nil
         NSLog("Swallow recording stop requested")
 
-        if currentOutput != nil, let segmentURL = currentSegmentURL {
-            let waiter = FinishWaiter()
-            finishWaiter = waiter
+        if let session {
             var stopFailure: Error?
             do {
                 try await stream.stopCapture()
             } catch {
                 stopFailure = error
             }
-            var finishFailure: Error?
             do {
-                try await waiter.wait(timeout: 120)
+                try await session.wait(timeout: 120)
             } catch {
-                finishFailure = error
-                NSLog("Swallow recording finish failed or timed out")
-            }
-            finishWaiter = nil
-            segmentURLs.append(segmentURL)
-            self.currentOutput = nil
-            currentSegmentURL = nil
-            if let finishFailure {
-                cleanupSegments()
-                cleanup()
-                throw RecordingError.stopFailed(finishFailure.localizedDescription)
-            }
-            if let pending = pendingOutputFailure {
-                cleanupSegments()
-                cleanup()
-                throw RecordingError.stopFailed(pending.localizedDescription)
+                let terminal = await terminalFailure(error, session: session, stopStream: false)
+                throw terminal
             }
             if let stopFailure {
-                cleanupSegments()
-                cleanup()
-                throw RecordingError.stopFailed(stopFailure.localizedDescription)
+                NSLog("Swallow stopCapture reported: \(stopFailure.localizedDescription)")
             }
+            segmentURLs.append(session.url)
+            currentSession = nil
         } else {
             try? await stream.stopCapture()
         }
@@ -271,8 +276,13 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
             cleanup()
             return result
         } catch {
+            let recovery = preserveSegments()
+            let temp = segmentDirectory?.path
             cleanup()
-            throw error
+            if segmentURLs.isEmpty {
+                cleanupSegments()
+            }
+            throw failureWithRecovery(error, recovery: recovery, temporary: temp)
         }
     }
 
@@ -293,9 +303,8 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         } catch {
             throw RecordingError.startFailed(error.localizedDescription)
         }
-        currentOutput = output
-        currentSegmentURL = url
-        pendingOutputFailure = nil
+        currentSession = OutputSession(output: output, url: url)
+        streamError = nil
     }
 
     private func mergeSegments() async throws -> RecordingResult {
@@ -304,16 +313,72 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         return RecordingResult(url: outputURL, duration: duration)
     }
 
+    /// Stops the stream, keeps anything already finalized, and moves segments
+    /// to a visible recovery folder. Never deletes recorded parts on failure.
+    private func terminalFailure(
+        _ error: Error,
+        session: OutputSession?,
+        stopStream: Bool
+    ) async -> Error {
+        phase = .failed
+        let stream = self.stream
+        if stopStream, let stream {
+            try? await stream.stopCapture()
+        }
+        if let session {
+            try? await session.wait(timeout: 5)
+            if fileHasData(session.url), !segmentURLs.contains(session.url) {
+                segmentURLs.append(session.url)
+            }
+        }
+        let recovery = preserveSegments()
+        let temp = segmentDirectory?.path
+        cleanup()
+        if segmentURLs.isEmpty {
+            cleanupSegments()
+        }
+        return failureWithRecovery(error, recovery: recovery, temporary: temp)
+    }
+
+    private func failureWithRecovery(
+        _ error: Error,
+        recovery: URL?,
+        temporary: String?
+    ) -> Error {
+        var detail = error.localizedDescription
+        if let recovery {
+            detail += "。已保留录制分片：\(recovery.path)"
+        } else if let temporary {
+            detail += "。录制分片保存在：\(temporary)"
+        }
+        return RecordingError.stopFailed(detail)
+    }
+
+    private func preserveSegments() -> URL? {
+        let result = RecordingRecovery.preserve(
+            segmentURLs,
+            near: outputURL,
+            fallbackDirectory: segmentDirectory
+        )
+        segmentURLs = result.remaining
+        return result.folder
+    }
+
+    private func fileHasData(_ url: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.int64Value else {
+            return false
+        }
+        return size > 0
+    }
+
     private func cleanup() {
         stream = nil
-        currentOutput = nil
-        currentSegmentURL = nil
+        currentSession = nil
         outputURL = nil
-        finishWaiter = nil
-        stopping = false
         hasStarted = false
-        paused = false
-        pendingOutputFailure = nil
+        phase = .idle
+        streamError = nil
     }
 
     private func cleanupSegments() {
@@ -325,34 +390,27 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
         nextSegmentIndex = 1
     }
 
-    private func resolveFinish(_ result: Result<Void, Error>) {
-        if let waiter = finishWaiter {
-            waiter.resolve(result)
-        } else if case .failure(let error) = result {
-            pendingOutputFailure = error
-        }
+    private func session(for output: SCRecordingOutput) -> OutputSession? {
+        guard let currentSession, currentSession.output === output else { return nil }
+        return currentSession
     }
 
     private func handleUnexpectedStop(_ error: Error, stopStream: Bool) {
-        guard hasStarted, !stopping else { return }
-        stopping = true
-
+        guard phase == .recording || phase == .paused else { return }
+        phase = .failed
         let stream = self.stream
-        let output = currentOutput
-        let segmentURL = currentSegmentURL
-        let waiter = output == nil ? nil : FinishWaiter()
-        if let waiter {
-            finishWaiter = waiter
-        }
+        let session = currentSession
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             if stopStream, let stream {
                 try? await stream.stopCapture()
             }
-            if let waiter, let segmentURL {
-                try? await waiter.wait(timeout: 20)
-                self.segmentURLs.append(segmentURL)
+            if let session {
+                try? await session.wait(timeout: 5)
+                if self.fileHasData(session.url), !self.segmentURLs.contains(session.url) {
+                    self.segmentURLs.append(session.url)
+                }
             }
             do {
                 let result = try await self.mergeSegments()
@@ -360,9 +418,16 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
                 self.cleanup()
                 self.onUnexpectedStop?(result, error)
             } catch {
-                self.cleanupSegments()
+                let recovery = self.preserveSegments()
+                let temp = self.segmentDirectory?.path
                 self.cleanup()
-                self.onUnexpectedStop?(nil, error)
+                if self.segmentURLs.isEmpty {
+                    self.cleanupSegments()
+                }
+                self.onUnexpectedStop?(
+                    nil,
+                    self.failureWithRecovery(error, recovery: recovery, temporary: temp)
+                )
             }
         }
     }
@@ -371,12 +436,11 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
     /// (for example from the system recording indicator). The movie is already
     /// finalized in that case; publish it instead of leaving the HUD recording.
     private func handleUnexpectedFinish() {
-        guard hasStarted, !stopping, let segmentURL = currentSegmentURL else { return }
-        stopping = true
+        guard phase == .recording, let session = currentSession else { return }
+        phase = .failed
         let stream = self.stream
-        segmentURLs.append(segmentURL)
-        currentOutput = nil
-        currentSegmentURL = nil
+        segmentURLs.append(session.url)
+        currentSession = nil
         NSLog("Swallow recording output finished outside stop(); saving")
 
         Task { @MainActor [weak self] in
@@ -390,15 +454,22 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
                 self.cleanup()
                 self.onUnexpectedStop?(result, RecordingError.recordingEnded)
             } catch {
-                self.cleanupSegments()
+                let recovery = self.preserveSegments()
+                let temp = self.segmentDirectory?.path
                 self.cleanup()
-                self.onUnexpectedStop?(nil, error)
+                if self.segmentURLs.isEmpty {
+                    self.cleanupSegments()
+                }
+                self.onUnexpectedStop?(
+                    nil,
+                    self.failureWithRecovery(error, recovery: recovery, temporary: temp)
+                )
             }
         }
     }
 
-    /// Diagnostic-only: remove the recording output without arming the normal
-    /// finish waiter, to exercise the unexpected-recording-finish path.
+    /// Diagnostic-only: remove the recording output without arming a pause or
+    /// stop waiter, to exercise the unexpected-recording-finish path.
     func stopStreamForDiagnostics() async {
         guard let stream else { return }
         try? await stream.stopCapture()
@@ -407,8 +478,8 @@ final class ScreenRecordingService: NSObject, ScreenRecordingProviding {
     /// Diagnostic-only: remove the output while the stream is still running,
     /// matching a system-initiated recording stop.
     func removeRecordingOutputForDiagnostics() {
-        guard let stream, let currentOutput else { return }
-        try? stream.removeRecordingOutput(currentOutput)
+        guard let stream, let session = currentSession else { return }
+        try? stream.removeRecordingOutput(session.output)
     }
 }
 
@@ -419,8 +490,18 @@ extension ScreenRecordingService: SCStreamDelegate {
 
     nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
         Task { @MainActor [weak self] in
-            guard let self, self.hasStarted, !self.stopping else { return }
-            self.handleUnexpectedStop(error, stopStream: false)
+            guard let self, self.hasStarted else { return }
+            switch self.phase {
+            case .recording, .paused:
+                self.handleUnexpectedStop(error, stopStream: false)
+            case .pausing, .stopping:
+                self.streamError = error
+                // Unblock the operation instead of making it wait for a full
+                // timeout. The operation owns the terminal handling.
+                self.currentSession?.resolve(.failure(error))
+            case .idle, .resuming, .failed:
+                break
+            }
         }
     }
 }
@@ -432,23 +513,27 @@ extension ScreenRecordingService: SCRecordingOutputDelegate {
 
     nonisolated func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.pendingOutputFailure = error
-            if self.finishWaiter != nil {
-                self.resolveFinish(.failure(error))
-            } else if self.hasStarted, !self.stopping {
+            guard let self, let session = self.session(for: recordingOutput) else { return }
+            session.resolve(.failure(error))
+            switch self.phase {
+            case .recording:
                 self.handleUnexpectedStop(error, stopStream: true)
+            case .pausing, .stopping:
+                self.streamError = error
+            case .paused:
+                self.handleUnexpectedStop(error, stopStream: false)
+            case .idle, .resuming, .failed:
+                break
             }
         }
     }
 
     nonisolated func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, let session = self.session(for: recordingOutput) else { return }
             NSLog("Swallow recording output finished")
-            if self.finishWaiter != nil {
-                self.resolveFinish(.success(()))
-            } else if self.hasStarted, !self.stopping {
+            session.resolve(.success(()))
+            if self.phase == .recording {
                 self.handleUnexpectedFinish()
             }
         }
@@ -457,7 +542,8 @@ extension ScreenRecordingService: SCRecordingOutputDelegate {
 
 // MARK: - Finish handshake
 
-/// Bridges the non-async SCRecordingOutput delegate callback into async stop().
+/// Bridges one non-async SCRecordingOutput delegate callback into one output's
+/// synchronous pause/stop wait. Each output gets its own instance.
 @MainActor
 private final class FinishWaiter {
     private var continuation: CheckedContinuation<Void, Error>?

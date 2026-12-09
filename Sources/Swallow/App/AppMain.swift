@@ -49,6 +49,10 @@ enum SwallowMain {
             SelfTest.runMergeTest()
             exit(0)
         }
+        if arguments.contains("--recoverytest") {
+            SelfTest.runRecoveryTest()
+            exit(0)
+        }
         if arguments.contains("--unexpectedrecordtest") {
             SelfTest.runUnexpectedRecordingTest()
             exit(0)
