@@ -301,12 +301,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showAlert(title: String, message: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: "好")
-        NSApp.activate()
-        alert.runModal()
+        AppAlertController.shared.show(title: title, message: message)
     }
 }

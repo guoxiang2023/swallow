@@ -75,7 +75,7 @@ open dist/Swallow.app
 ## 录制屏幕
 
 1. 按 `⌥⌘R`，屏幕冻结后拖动框选录制区域；也可以按 `F` 或点工具栏「全屏」选择整块屏幕。
-2. 在下方工具栏切换「系统声音」和「麦克风」，点「录制」或按 `↵` 开始。系统声音默认开启，麦克风默认关闭；首次开启麦克风时系统会请求权限。
+2. 在下方工具栏切换「系统声音」和「麦克风」，点「录制」或按 `↵` 开始。系统声音和麦克风默认开启；首次使用麦克风时系统会请求权限。如果不想录入自己的声音，开始前把「麦克风」关掉。
 3. 开始后顶部出现控制浮条，显示红色状态点、录制时长和停止按钮。点方形按钮或再按 `⌥⌘R` 停止。
 4. 停止后文件保存到 `~/Movies/Swallow/`，浮条会显示「已保存」和「显示」按钮。
 
@@ -124,6 +124,7 @@ swift run Swallow --ocrtest    # 对合成图片做 OCR
 swift run Swallow --scrolltest # 用合成帧测试长截图拼接
 swift run Swallow --recordingtest # 渲染录屏选区、录制浮条和完成状态
 swift run Swallow --recordtest    # 实际录制 2 秒并检查视频/音轨（需屏幕录制权限）
+swift run Swallow --recordtest --mic # 同时测试麦克风，检查音轨峰值（需麦克风权限）
 swift run Swallow --diagnose   # 打印权限、屏幕与快捷键注册状态
 ./build.sh                  # 生成 arm64 + x86_64 通用 App
 swift Support/make-icons.swift  # 重新生成 App 图标与菜单栏图标（GPT-Image-2 风格参考 → 墨迹清理 → 白色纸张底）

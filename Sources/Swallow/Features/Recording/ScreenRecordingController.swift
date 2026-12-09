@@ -341,7 +341,7 @@ final class ScreenRecordingController: RecordingSelectionCoordinating {
     private static func loadAudioOptions() -> RecordingAudioOptions {
         let defaults = UserDefaults.standard
         let system = defaults.object(forKey: "recordingSystemAudio") as? Bool ?? true
-        let microphone = defaults.object(forKey: "recordingMicrophone") as? Bool ?? false
+        let microphone = defaults.object(forKey: "recordingMicrophone") as? Bool ?? true
         return RecordingAudioOptions(systemAudio: system, microphone: microphone)
     }
 

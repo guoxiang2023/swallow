@@ -5,10 +5,10 @@ enum AppRelauncher {
     static func relaunch() {
         let bundleURL = Bundle.main.bundleURL
         guard bundleURL.pathExtension == "app" else {
-            let alert = NSAlert()
-            alert.messageText = "无法自动重启"
-            alert.informativeText = "请手动退出并重新打开 Swallow。"
-            alert.runModal()
+            AppAlertController.shared.show(
+                title: "无法自动重启",
+                message: "请手动退出并重新打开 Swallow。"
+            )
             return
         }
         let process = Process()

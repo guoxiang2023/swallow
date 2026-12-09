@@ -6,7 +6,7 @@ struct RecordingAudioOptions: Equatable {
     var systemAudio: Bool
     var microphone: Bool
 
-    static let `default` = RecordingAudioOptions(systemAudio: true, microphone: false)
+    static let `default` = RecordingAudioOptions(systemAudio: true, microphone: true)
 
     var isSilent: Bool {
         !systemAudio && !microphone

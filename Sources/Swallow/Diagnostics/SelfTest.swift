@@ -189,7 +189,7 @@ enum SelfTest {
             frame: CGRect(x: 0, y: 0, width: 1000, height: 700),
             baseImage: base,
             screen: screen,
-            audio: .default,
+            audio: RecordingAudioOptions(systemAudio: true, microphone: false),
             coordinator: nil
         )
         defaultContent.selectionView.prepareForTest(
@@ -221,6 +221,27 @@ enum SelfTest {
         let completedSize = completedHUD.preferredSize
         completedHUD.frame = NSRect(origin: .zero, size: completedSize)
         snapshot(view: completedHUD, path: "/tmp/swallow-selftest-recording-hud-completed.png")
+    }
+
+    @MainActor
+    static func runAlertTest() {
+        _ = NSApplication.shared
+        AppAlertController.shared.show(
+            title: "无法开始录制",
+            message: "屏幕与系统音频录制权限未开启。请先在系统设置中允许 Swallow，然后重启应用。截图和快捷键不会被这个提示阻塞。"
+        )
+        let deadline = Date().addingTimeInterval(0.6)
+        while Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.title == "Swallow" }),
+              let content = panel.contentView else {
+            print("alerttest: panel not found")
+            return
+        }
+        snapshot(view: content, path: "/tmp/swallow-selftest-alert.png")
+        panel.orderOut(nil)
+        print("alerttest: modal=\(NSApp.modalWindow != nil)")
     }
 
     /// Live ScreenCaptureKit exercise of a recording that ends outside stop().
@@ -343,15 +364,22 @@ enum SelfTest {
 
         let recorder = ScreenRecordingService()
         var finished = false
+        let wantsMicrophone = CommandLine.arguments.contains("--mic")
 
         Task { @MainActor in
             defer { finished = true }
             do {
+                var useMicrophone = wantsMicrophone
+                if wantsMicrophone {
+                    let granted = await MicrophonePermissionService().request()
+                    print("recordtest: microphonePermission=\(granted)")
+                    useMicrophone = granted
+                }
                 let request = RecordingRequest(
                     displayID: displayID,
                     sourceRect: rect,
                     outputURL: url,
-                    audio: RecordingAudioOptions(systemAudio: true, microphone: false)
+                    audio: RecordingAudioOptions(systemAudio: true, microphone: useMicrophone)
                 )
                 try await recorder.start(request)
                 try await Task.sleep(nanoseconds: 2_000_000_000)
@@ -362,7 +390,22 @@ enum SelfTest {
                 let audioTracks = try await asset.loadTracks(withMediaType: .audio)
                 let attributes = try? FileManager.default.attributesOfItem(atPath: result.url.path)
                 let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
-                print("recordtest: url=\(result.url.path) seconds=\(String(format: "%.1f", CMTimeGetSeconds(duration))) bytes=\(size) videoTracks=\(videoTracks.count) audioTracks=\(audioTracks.count)")
+                var peak: Float = 0
+                if let audioFile = try? AVAudioFile(forReading: result.url),
+                   let buffer = AVAudioPCMBuffer(
+                       pcmFormat: audioFile.processingFormat,
+                       frameCapacity: AVAudioFrameCount(max(1, audioFile.length))
+                   ) {
+                    try? audioFile.read(into: buffer)
+                    if let channels = buffer.floatChannelData {
+                        for channel in 0..<Int(buffer.format.channelCount) {
+                            for frame in 0..<Int(buffer.frameLength) {
+                                peak = max(peak, abs(channels[channel][frame]))
+                            }
+                        }
+                    }
+                }
+                print("recordtest: url=\(result.url.path) seconds=\(String(format: "%.1f", CMTimeGetSeconds(duration))) bytes=\(size) videoTracks=\(videoTracks.count) audioTracks=\(audioTracks.count) audioPeak=\(String(format: "%.3f", peak))")
             } catch {
                 print("recordtest: failed: \(error.localizedDescription)")
             }

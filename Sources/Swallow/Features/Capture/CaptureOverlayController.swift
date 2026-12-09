@@ -123,20 +123,13 @@ final class CaptureOverlayController: CaptureOverlayCoordinating {
             previousApp?.activate()
             previousApp = nil
         case .failed(let error):
-            NSApp.activate()
             showMessage("长截图未完成", detail: error.localizedDescription)
-            previousApp?.activate()
             previousApp = nil
         }
     }
 
     private func showMessage(_ message: String, detail: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = message
-        alert.informativeText = detail
-        alert.addButton(withTitle: "好")
-        alert.runModal()
+        AppAlertController.shared.show(title: message, message: detail)
     }
 
     private func window(for view: CaptureOverlayView) -> CaptureOverlayWindow? {
@@ -196,13 +189,10 @@ final class CaptureOverlayController: CaptureOverlayCoordinating {
     }
 
     private func showCaptureError(_ error: Error) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "截图失败"
-        alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "好")
-        NSApp.activate()
-        alert.runModal()
+        AppAlertController.shared.show(
+            title: "截图失败",
+            message: error.localizedDescription
+        )
     }
 
     private static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
