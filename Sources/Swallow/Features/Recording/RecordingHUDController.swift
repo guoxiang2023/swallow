@@ -5,6 +5,10 @@ final class RecordingHUDController {
     private let panel = RecordingHUDPanel()
     private let hudView = RecordingHUDView()
 
+    // Used by the headless HUD layout diagnostic; no effect on normal runs.
+    var diagnosticPanel: NSPanel { panel }
+    var diagnosticHUDView: RecordingHUDView { hudView }
+
     private var startedAt: Date?
     private var currentScreen: NSScreen?
     private var timer: Timer?

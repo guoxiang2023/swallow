@@ -53,6 +53,11 @@ final class RecordingHUDView: NSView {
         return NSSize(width: ceil(max(196, contentWidth + spacing + 22)), height: 44)
     }
 
+    /// Recording-state stop button frame in this view's coordinates.
+    var diagnosticStopButtonFrame: CGRect {
+        stopButton.convert(stopButton.bounds, to: self)
+    }
+
     func setRecording(startedAt: Date, audio: RecordingAudioOptions) {
         completedURL = nil
         spinner.stopAnimation(nil)

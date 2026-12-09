@@ -224,6 +224,76 @@ enum SelfTest {
     }
 
     @MainActor
+    static func runHUDLayoutTest() {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            print("hudpaneltest: no screen")
+            return
+        }
+
+        let hud = RecordingHUDController()
+        let panel = hud.diagnosticPanel
+        let view = hud.diagnosticHUDView
+        let pump: (TimeInterval) -> Void = { interval in
+            let deadline = Date().addingTimeInterval(interval)
+            while Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            }
+        }
+
+        hud.showCompleted(
+            RecordingResult(
+                url: URL(fileURLWithPath: "/tmp/swallow-hud-layout.mp4"),
+                duration: 32
+            )
+        )
+        pump(0.1)
+        view.layoutSubtreeIfNeeded()
+        let completedSize = panel.frame.size
+        snapshot(
+            view: view,
+            window: panel,
+            path: "/tmp/swallow-selftest-hud-panel-completed.png"
+        )
+
+        // Reproduce the state transition that previously left the panel too
+        // narrow when the stop button was unhidden again.
+        hud.showRecording(
+            startedAt: Date().addingTimeInterval(-12),
+            audio: RecordingAudioOptions(systemAudio: true, microphone: true),
+            on: screen
+        )
+        pump(0.1)
+        view.layoutSubtreeIfNeeded()
+
+        let panelSize = panel.frame.size
+        let contentSize = view.frame.size
+        let stopFrame = view.diagnosticStopButtonFrame
+        let trailingInset = view.bounds.maxX - stopFrame.maxX
+        print(
+            "hudpaneltest: completed=\(completedSize.width)x\(completedSize.height) "
+                + "recording=\(panelSize.width)x\(panelSize.height) "
+                + "content=\(contentSize.width)x\(contentSize.height) "
+                + "stop=\(stopFrame.origin.x),\(stopFrame.origin.y) "
+                + "\(stopFrame.width)x\(stopFrame.height) "
+                + "trailingInset=\(String(format: "%.1f", trailingInset))"
+        )
+
+        snapshot(
+            view: view,
+            window: panel,
+            path: "/tmp/swallow-selftest-hud-panel-recording.png"
+        )
+        hud.hide()
+
+        if panelSize.width != contentSize.width || trailingInset < 9 {
+            print("hudpaneltest: FAIL")
+        } else {
+            print("hudpaneltest: PASS")
+        }
+    }
+
+    @MainActor
     static func runAlertTest() {
         _ = NSApplication.shared
         AppAlertController.shared.show(

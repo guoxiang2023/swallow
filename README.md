@@ -123,6 +123,7 @@ swift run Swallow --uitest     # 渲染编辑器界面到 /tmp/swallow-selftest-
 swift run Swallow --ocrtest    # 对合成图片做 OCR
 swift run Swallow --scrolltest # 用合成帧测试长截图拼接
 swift run Swallow --recordingtest # 渲染录屏选区、录制浮条和完成状态
+swift run Swallow --hudpaneltest # 用实际录屏面板验证完成→录制切换和停止按钮右侧留白
 swift run Swallow --recordtest    # 实际录制 2 秒并检查视频/音轨（需屏幕录制权限）
 swift run Swallow --recordtest --mic # 同时测试麦克风，检查音轨峰值（需麦克风权限）
 swift run Swallow --diagnose   # 打印权限、屏幕与快捷键注册状态

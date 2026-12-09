@@ -33,6 +33,10 @@ enum SwallowMain {
             SelfTest.runRecordingUITest()
             exit(0)
         }
+        if arguments.contains("--hudpaneltest") {
+            SelfTest.runHUDLayoutTest()
+            exit(0)
+        }
         if arguments.contains("--recordtest") {
             SelfTest.runRecordingTest()
             exit(0)
