@@ -1,6 +1,6 @@
 # Swallow 1.1.0
 
-Swallow 是一个轻量的 macOS 截图与录屏小工具，使用原生 Swift/AppKit 构建；通用二进制同时支持 Apple Silicon 与 Intel。
+Swallow 是一个跨平台的轻量截图、标注、OCR 与录屏工具。macOS 使用原生 Swift/AppKit 构建；Windows 和 HarmonyOS 采用各自的平台实现。
 
 ## 功能
 
@@ -22,7 +22,13 @@ Swallow 是一个轻量的 macOS 截图与录屏小工具，使用原生 Swift/A
 - 修复录制收尾期间立即开始新录制时，旧收尾任务可能清理新录制文件的问题
 - 保存失败时已写入的分片保留到 `Swallow-recovered-...` 目录
 
-## 下载哪个安装包
+## 各平台包
+
+- macOS：arm64 / x86_64 / universal DMG 与 universal ZIP
+- Windows：`Swallow-1.1.0-windows-x64.zip`，解压后运行 `Swallow.exe`
+- HarmonyOS：`Swallow-1.1.0-harmonyos-source.zip` 为源码包；需 DevEco Studio 5.0.1+ / API 13 配置签名后构建 HAP，当前未提供已签名 HAP
+
+## macOS 下载哪个安装包
 
 - **Apple Silicon（M1/M2/M3/M4）**：`Swallow-1.1.0-macos-arm64.dmg`
 - **Intel Mac**：`Swallow-1.1.0-macos-x86_64.dmg`
@@ -31,7 +37,17 @@ Swallow 是一个轻量的 macOS 截图与录屏小工具，使用原生 Swift/A
 
 通用包同时包含 `arm64` 与 `x86_64`，在任何受支持的 Mac 上都能运行；按芯片拆分的 DMG 体积更小。
 
-## 安装
+## Windows
+
+1. 解压 `Swallow-1.1.0-windows-x64.zip`
+2. 运行 `Swallow.exe`；不要只移动 EXE，`x64` 与 `tessdata` 必须随目录保留
+3. 录屏需要 x64 VC++ 运行库与 Media Foundation
+
+## HarmonyOS
+
+源码包需要在 DevEco Studio 中打开 `harmonyos/`，配置签名后 Build HAP；当前仓库环境没有 HarmonyOS SDK，因此发布资产不包含已签名 HAP。
+
+## macOS 安装
 
 1. 下载对应芯片的 DMG，双击打开
 2. 把 `Swallow.app` 拖到 `Applications` 文件夹

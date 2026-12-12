@@ -1,0 +1,6 @@
+/.hvigor/
+/.idea/
+**/build/
+**/.preview/
+**/.cxx/
+**/oh_modules/

@@ -18,7 +18,7 @@ jobs:
       - name: Read app version
         id: version
         run: |
-          VERSION=$(awk '/CFBundleShortVersionString/{getline; gsub(/.*<string>|<\/string>.*/, ""); print; exit}' Support/Info.plist)
+          VERSION=$(awk '/CFBundleShortVersionString/{getline; gsub(/.*<string>|<\/string>.*/, ""); print; exit}' macos/Support/Info.plist)
           echo "value=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Update release body
@@ -26,4 +26,4 @@ jobs:
         with:
           tag_name: v${{ steps.version.outputs.value }}
           name: Swallow ${{ steps.version.outputs.value }}
-          body_path: .github/RELEASE_NOTES.md
+          body_path: macos/RELEASE_NOTES.md
