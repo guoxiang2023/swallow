@@ -22,6 +22,10 @@ Swallow 是一个跨平台的轻量截图、标注、OCR 与录屏工具。macOS
 - 修复录制收尾期间立即开始新录制时，旧收尾任务可能清理新录制文件的问题
 - 保存失败时已写入的分片保留到 `Swallow-recovered-...` 目录
 
+## 源码
+
+macOS 1.1.0 的发布标签保持不变；跨平台增量源码位于 `main` 分支，构建提交为 [`fff0e21`](https://github.com/guoxiang2023/swallow/commit/fff0e21c88ad2c11c4f9b1800002acf92adbd65b)。
+
 ## 各平台包
 
 - macOS：arm64 / x86_64 / universal DMG 与 universal ZIP
