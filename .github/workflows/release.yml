@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
   build-and-release:
@@ -16,12 +15,6 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-
-      - name: Cancel stale release run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run cancel 48944015878 || true
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -39,24 +32,47 @@ jobs:
           fi
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
+      - name: Check existing macOS assets
+        id: macos_assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ASSETS=$(gh release view "v${VERSION}" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          if grep -Fxq "Swallow-${VERSION}-macos-universal.dmg" <<< "$ASSETS"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build macOS package
+        if: steps.macos_assets.outputs.exists != 'true'
+        working-directory: macos
+        run: ./package.sh
+
       - name: Build Windows package
         working-directory: windows
         run: ./publish.sh
 
-      - name: Package Windows and HarmonyOS additions
+      - name: Package release artifacts
         run: |
           set -euo pipefail
           mkdir -p release-assets
+          if [[ "${{ steps.macos_assets.outputs.exists }}" != "true" ]]; then
+            cp macos/dist/release/* release-assets/
+          fi
           cp windows/dist/Swallow-win-x64.zip "release-assets/Swallow-${VERSION}-windows-x64.zip"
           zip -q -r "release-assets/Swallow-${VERSION}-harmonyos-source.zip" harmonyos \
             -x '*/dist/*' '*/build/*' '*/oh_modules/*' '*/node_modules/*' '*/.git/*' '*.DS_Store'
           cd release-assets
-          shasum -a 256 ./*.zip > SHA256SUMS-windows-harmony.txt
-          echo "--- release additions"
+          if [[ "${{ steps.macos_assets.outputs.exists }}" != "true" ]]; then
+            shasum -a 256 ./*.dmg ./*.zip > SHA256SUMS.txt
+          fi
+          shasum -a 256 "Swallow-${VERSION}-windows-x64.zip" "Swallow-${VERSION}-harmonyos-source.zip" > SHA256SUMS-windows-harmony.txt
+          echo "--- release artifacts"
           ls -lh
           cat SHA256SUMS-windows-harmony.txt
 
-      - name: Publish release additions
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}

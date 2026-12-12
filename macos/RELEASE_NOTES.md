@@ -72,3 +72,9 @@ Swallow 是一个跨平台的轻量截图、标注、OCR 与录屏工具。macOS
 ```bash
 shasum -a 256 -c SHA256SUMS.txt
 ```
+
+Windows 与 HarmonyOS 资产使用 `SHA256SUMS-windows-harmony.txt`：
+
+```bash
+shasum -a 256 -c SHA256SUMS-windows-harmony.txt
+```
